@@ -4,6 +4,7 @@ import openpyxl
 
 FILENAME = "input/Seam_1_coefficients.xlsx"
 OUTPUT_FILENAME = "optimized_path.xlsx"
+OFFSET_LENGTH = 0.15  # Offset at each end of the input path, in metres.
 
 
 # ============================================================
@@ -74,8 +75,8 @@ class TimedPath:
 # File I/O
 # ============================================================
 
-def load_path():
-    workbook = openpyxl.load_workbook(FILENAME, data_only=True)
+def load_path(filename=FILENAME):
+    workbook = openpyxl.load_workbook(filename, data_only=True)
     sheet = workbook.active
 
     segments = []
@@ -116,6 +117,24 @@ def load_path():
     workbook.close()
 
     return segments, total_length
+
+
+def extract_weld_path(segments, total_length, offset=OFFSET_LENGTH):
+    # Both seam boundaries are existing segment boundaries in the input.
+    # Match with tolerance because the Excel values are floating-point numbers.
+    boundaries = [segment.sb for segment in segments] + [total_length]
+    start = next((i for i, sb in enumerate(boundaries)
+                  if math.isclose(sb, offset, rel_tol=0.0, abs_tol=1e-9)), None)
+    end = next((i for i, sb in enumerate(boundaries)
+                if math.isclose(sb, total_length - offset,
+                                rel_tol=0.0, abs_tol=1e-9)), None)
+    if start is None or end is None or start >= end:
+        raise ValueError("The weld boundaries do not match the input segment boundaries.")
+    # Only the cumulative starts shift; x/y use local coordinates already.
+    origin = boundaries[start]
+    weld_segments = [Segment(segment.sb - origin, segment.x, segment.y)
+                     for segment in segments[start:end]]
+    return weld_segments, boundaries[end] - origin
 
 
 # ============================================================

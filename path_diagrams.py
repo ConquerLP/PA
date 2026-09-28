@@ -23,7 +23,7 @@ def add_curve(axis, horizontal, vertical, color):
 def create_diagrams(result):
     figure, axes = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
     figure.canvas.manager.set_window_title("Optimized path")
-    figure.suptitle(f"Total time: {result.total_time:.9f} s")
+    figure.suptitle(f"Total time: {result.total_time:.9f} s, Max velocity: {result.velocity:.9f} m / s")
     x_axis, y_axis, position_axis, alpha_axis = axes.flat
     for i, segment in enumerate(result.segments):
         end = (result.segments[i + 1].tb
