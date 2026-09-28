@@ -10,7 +10,6 @@ def main():
     except (ValueError, OSError) as error:
         print("Error:", error)
         return
-    print(f"Total time: {result.total_time:.9f} s")
     show_diagrams(result)
 
 

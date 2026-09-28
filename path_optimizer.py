@@ -342,35 +342,6 @@ def acceleration_limit_from_second_derivative(
     return math.sqrt(squared[0]), math.sqrt(squared[1])
 
 
-# ============================================================
-# Input validation
-# ============================================================
-
-
-def require_finite(value, name):
-    if (not isinstance(value, (int, float)) or isinstance(value, bool)
-            or not math.isfinite(value)):
-        raise ValueError(name + " must be a finite number.")
-
-
-def validate_path(segments, total_length):
-    if not segments:
-        raise ValueError("The path contains no segments.")
-    require_finite(total_length, "Total path length")
-    for i, segment in enumerate(segments):
-        require_finite(segment.sb, f"Segment {i}: sb")
-        for poly in (segment.x, segment.y):
-            for value in (poly.a, poly.b, poly.c, poly.d):
-                require_finite(value, f"Segment {i}: Polynomial coefficient")
-    if segments[0].sb != 0.0:
-        raise ValueError("The first segment must start at zero for s(t) = V*t.")
-    for i, segment in enumerate(segments):
-        end = segments[i + 1].sb if i + 1 < len(segments) else total_length
-        if end <= segment.sb:
-            raise ValueError("sb must be strictly increasing; total length must be "
-                             "greater than the last segment start.")
-
-
 def get_limits():
     limits = [(VX_MIN, VX_MAX), (VY_MIN, VY_MAX),
               (AX_MIN, AX_MAX), (AY_MIN, AY_MAX),
@@ -418,7 +389,6 @@ def time_polynomial(poly, velocity):
 
 
 def calculate_optimized_path(segments, total_length):
-    validate_path(segments, total_length)
     limits = get_limits()
     global_interval = (0.0, math.inf)
     for i, segment in enumerate(segments):
