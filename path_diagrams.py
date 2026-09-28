@@ -1,3 +1,5 @@
+import math
+
 import matplotlib.pyplot as plt
 from matplotlib.path import Path
 from matplotlib.patches import PathPatch
@@ -33,14 +35,15 @@ def create_diagrams(result):
                  segment.tb + 2.0 * duration / 3.0, end)
         x = bezier_values(segment.x, duration)
         y = bezier_values(segment.y, duration)
-        alpha = bezier_values(segment.alpha, duration)
+        alpha = tuple(math.degrees(value)
+                      for value in bezier_values(segment.alpha, duration))
         add_curve(x_axis, times, x, "tab:blue")
         add_curve(y_axis, times, y, "tab:orange")
         add_curve(alpha_axis, times, alpha, "tab:purple")
         add_curve(position_axis, x, y, "tab:green")
     for axis, title, label in ((x_axis, "x(t)", "x [m]"),
                                (y_axis, "y(t)", "y [m]"),
-                               (alpha_axis, "alpha(t)", "alpha [rad]")):
+                               (alpha_axis, "alpha(t)", "alpha [°/deg]")):
         axis.set(title=title, xlabel="Time [s]", ylabel=label)
         axis.autoscale_view()
         axis.set_xlim(0.0, result.total_time)
