@@ -586,40 +586,24 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
     sheet.title = "Timed polynomials"
     sheet.append(["tb [s]", "A_x", "B_x", "C_x", "D_x",
                   "A_y", "B_y", "C_y", "D_y",
-                  "Alpha start [rad]"])
-    for segment in result.segments:
+                  "Alpha [rad]", "Alpha [deg]", "t [s]", "V_max [m/s]"])
+    for row_number, segment in enumerate(result.segments, start=2):
         row = [segment.tb]
         for poly in (segment.x, segment.y):
             row.extend([poly.a, poly.b, poly.c, poly.d])
-        row.append(segment.alpha.value(0.0))
+        # Excel ATAN2 takes (x, y), whereas math.atan2 takes (y, x).
+        # t is an editable absolute time; the polynomials use tau = t - tb.
+        tau = f"(L{row_number}-A{row_number})"
+        dx = f"C{row_number}+2*D{row_number}*{tau}+3*E{row_number}*{tau}^2"
+        dy = f"G{row_number}+2*H{row_number}*{tau}+3*I{row_number}*{tau}^2"
+        row.extend([f"=ATAN2({dx},{dy})", f"=DEGREES(J{row_number})", segment.tb])
         sheet.append(row)
-    # As in the input, the final boundary has no polynomial coefficients.
+    # Final boundary has no polynomial coefficients, as in the input file.
     sheet.append([result.total_time])
+    sheet["M2"] = result.velocity
     sheet.freeze_panes = "B2"
     for column in sheet.columns:
         sheet.column_dimensions[column[0].column_letter].width = 23
-    summary = workbook.create_sheet("Summary")
-    summary.append(["Quantity", "Value", "Unit"])
-    summary.append(["Constant path velocity", result.velocity, "m/s"])
-    summary.append(["Total time", result.total_time, "s"])
-    summary.append(["Polynomial form", "A + B*(t-tb) + C*(t-tb)^2 + D*(t-tb)^3"])
-    summary.append(["Position unit", "m"])
-    summary.append(["Alpha unit", "rad"])
-    summary.append(["Alpha formula (math)", "atan2(B_y+2*C_y*tau+3*D_y*tau^2, B_x+2*C_x*tau+3*D_x*tau^2)"])
-    summary.append(["Local time", "tau = t - tb"])
-    summary.append(["Alpha continuity", "Unwrap atan2 continuously from Alpha start; alpha is not a cubic."])
-    summary.append(["Excel ATAN2", "Excel uses ATAN2(x, y), unlike math.atan2(y, x)."])
-    branches = workbook.create_sheet("Alpha branches")
-    branches.append(["Segment (0-based)", "Local time start [s]", "Local time end [s]", "Reference [rad]"])
-    for i, segment in enumerate(result.segments):
-        start = 0.0
-        for end, reference in segment.alpha.branches:
-            end *= segment.alpha.duration
-            branches.append([i, start, end, reference])
-            start = end
-    summary.append(["Branch evaluation", "alpha = raw + 2*pi*round((reference-raw)/(2*pi)); use Alpha branches."])
-    summary.column_dimensions["A"].width = 28
-    summary.column_dimensions["B"].width = 58
     try:
         workbook.save(filename)
     finally:

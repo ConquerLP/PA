@@ -22,10 +22,10 @@ def add_curve(axis, horizontal, vertical, color):
     axis.add_patch(PathPatch(path, fill=False, color=color, linewidth=1.6))
 
 
-def create_diagrams(result):
+def create_diagrams(result, inputfile=""):
     figure, axes = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
-    figure.canvas.manager.set_window_title("Optimized path")
-    figure.suptitle(f"Total time: {result.total_time:.9f} s, Max velocity: {result.velocity:.9f} m / s")
+    figure.canvas.manager.set_window_title(str(inputfile).replace("\\", "/").rsplit("/", 1)[-1])
+    figure.suptitle(f"Total time: {result.total_time:.3f} s, Max velocity: {result.velocity:.3f} m / s, Feed: {result.velocity * 1000.0 * 60.0:.3f} mm / min")
     x_axis, y_axis, position_axis, alpha_axis = axes.flat
     for i, segment in enumerate(result.segments):
         end = (result.segments[i + 1].tb
@@ -70,6 +70,6 @@ def create_diagrams(result):
     return figure
 
 
-def show_diagrams(result):
-    create_diagrams(result)
+def show_diagrams(result, inputfile=""):
+    create_diagrams(result, inputfile)
     plt.show()
