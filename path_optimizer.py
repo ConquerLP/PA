@@ -1,0 +1,486 @@
+import math
+import openpyxl
+
+
+FILENAME = "input/Seam_1_coefficients.xlsx"
+OUTPUT_FILENAME = "optimized_path.xlsx"
+
+
+# ============================================================
+# Constants / Limits
+# ============================================================
+
+# Set actual limits
+# V in m / s
+VX_MIN = -1.0
+VX_MAX =  1.0
+
+VY_MIN = -5.0 / 6.0
+VY_MAX =  5.0 / 6.0
+
+# A in m / s ^ 2
+AX_MIN = -3.0
+AX_MAX =  3.0
+
+AY_MIN = -4.0
+AY_MAX =  4.0
+
+# V in ° / s
+ALPHA_V_MIN = -45600.0 / 60.0
+ALPHA_V_MAX =  45600.0 / 60.0
+
+# A in ° / s ^ 2
+ALPHA_A_MIN = -8550.0
+ALPHA_A_MAX =  8550.0
+
+
+# ============================================================
+# Data structures
+# ============================================================
+
+class Polynomial3:
+    def __init__(self, a, b, c, d):
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+
+
+class Segment:
+    def __init__(self, sb, x, y):
+        self.sb = sb
+        self.x = x
+        self.y = y
+        self.velocity_interval = None
+
+
+class TimedSegment:
+    def __init__(self, tb, x, y, alpha):
+        self.tb = tb
+        self.x = x
+        self.y = y
+        self.alpha = alpha
+
+
+class TimedPath:
+    def __init__(self, velocity, total_time, segments, velocity_interval):
+        self.velocity = velocity
+        self.total_time = total_time
+        self.segments = segments
+        self.velocity_interval = velocity_interval
+
+
+# ============================================================
+# File I/O
+# ============================================================
+
+def load_path():
+    workbook = openpyxl.load_workbook(FILENAME, data_only=True)
+    sheet = workbook.active
+
+    segments = []
+    row = 2
+    total_length = 0.0
+
+    while True:
+        sb = sheet.cell(row, 1).value
+
+        if sb is None:
+            break
+
+        a_x = sheet.cell(row, 2).value
+
+        # Last row only contains total path length
+        if a_x is None:
+            total_length = sb
+            break
+
+        x = Polynomial3(
+            sheet.cell(row, 2).value,
+            sheet.cell(row, 3).value,
+            sheet.cell(row, 4).value,
+            sheet.cell(row, 5).value
+        )
+
+        y = Polynomial3(
+            sheet.cell(row, 6).value,
+            sheet.cell(row, 7).value,
+            sheet.cell(row, 8).value,
+            sheet.cell(row, 9).value
+        )
+
+        segments.append(Segment(sb, x, y))
+
+        row += 1
+
+    workbook.close()
+
+    return segments, total_length
+
+
+# ============================================================
+# Basic math helpers
+# ============================================================
+
+def minimum(a, b):
+    if a < b:
+        return a
+    else:
+        return b
+
+
+def maximum(a, b):
+    if a > b:
+        return a
+    else:
+        return b
+
+
+def absolute(a):
+    if a < 0.0:
+        return -a
+    else:
+        return a
+
+
+def is_inside(value, lower, upper):
+    if value >= lower and value <= upper:
+        return True
+
+    return False
+
+
+# ============================================================
+# Polynomial helpers
+# ============================================================
+
+def polynomial_value(poly, u):
+    return (
+        poly.a
+        + poly.b * u
+        + poly.c * u * u
+        + poly.d * u * u * u
+    )
+
+
+def polynomial_first_derivative(poly, u):
+    return (
+        poly.b
+        + 2.0 * poly.c * u
+        + 3.0 * poly.d * u * u
+    )
+
+
+def polynomial_second_derivative(poly, u):
+    return (
+        2.0 * poly.c
+        + 6.0 * poly.d * u
+    )
+
+
+def polynomial_third_derivative(poly):
+    return 6.0 * poly.d
+
+
+# ============================================================
+# Geometry helpers
+# ============================================================
+
+def calculate_alpha(segment, u):
+    dx = polynomial_first_derivative(segment.x, u)
+    dy = polynomial_first_derivative(segment.y, u)
+
+    return math.atan2(dy, dx)
+
+
+def alpha_polynomial(segment, alpha_start):
+    x, y = segment.x, segment.y
+    return Polynomial3(
+        alpha_start,
+        2.0 * (x.b * y.c - y.b * x.c),
+        3.0 * (x.b * y.d - y.b * x.d),
+        2.0 * (x.c * y.d - y.c * x.d)
+    )
+
+
+def calculate_alpha_prime(segment, u):
+    return polynomial_first_derivative(alpha_polynomial(segment, 0.0), u)
+
+
+def calculate_alpha_second(segment, u):
+    return polynomial_second_derivative(alpha_polynomial(segment, 0.0), u)
+
+
+# ============================================================
+# Candidate helpers
+# ============================================================
+
+def add_candidate(candidates, u, segment_length):
+    if u >= 0.0 and u <= segment_length:
+        candidates.append(u)
+
+
+def get_first_derivative_candidates(poly, segment_length):
+    candidates = []
+
+    candidates.append(0.0)
+    candidates.append(segment_length)
+
+    # Extremum of:
+    #
+    # p'(u) = b + 2cu + 3du²
+    #
+    # p''(u) = 2c + 6du = 0
+    #
+    # u = -c / (3d)
+
+    if poly.d != 0.0:
+        u = -poly.c / (3.0 * poly.d)
+        add_candidate(candidates, u, segment_length)
+
+    return candidates
+
+
+def get_second_derivative_candidates(segment_length):
+    candidates = []
+
+    # p''(u) is linear, therefore its extrema
+    # are always at the segment boundaries.
+
+    candidates.append(0.0)
+    candidates.append(segment_length)
+
+    return candidates
+
+
+# ============================================================
+# Extremum helpers
+# ============================================================
+
+def get_first_derivative_min_max(poly, segment_length):
+    candidates = get_first_derivative_candidates(
+        poly,
+        segment_length
+    )
+
+    first_value = polynomial_first_derivative(
+        poly,
+        candidates[0]
+    )
+
+    value_min = first_value
+    value_max = first_value
+
+    for i in range(1, len(candidates)):
+        value = polynomial_first_derivative(
+            poly,
+            candidates[i]
+        )
+
+        value_min = minimum(value_min, value)
+        value_max = maximum(value_max, value)
+
+    return value_min, value_max
+
+
+def get_second_derivative_min_max(poly, segment_length):
+    value_0 = polynomial_second_derivative(poly, 0.0)
+
+    value_1 = polynomial_second_derivative(
+        poly,
+        segment_length
+    )
+
+    value_min = minimum(value_0, value_1)
+    value_max = maximum(value_0, value_1)
+
+    return value_min, value_max
+
+
+# ============================================================
+# Constraint helpers
+# ============================================================
+
+def intersect_intervals(first, second):
+    if first is None or second is None:
+        return None
+    lower = max(first[0], second[0])
+    upper = min(first[1], second[1])
+    # Do not widen empty intervals: even a narrow gap can be infeasible.
+    if lower > upper:
+        return None
+    return lower, upper
+
+
+def velocity_limit_from_derivative(
+    derivative_min, derivative_max, axis_min, axis_max
+):
+    interval = (0.0, math.inf)
+    # For V >= 0, checking both derivative extrema covers the whole range.
+    for derivative in (derivative_min, derivative_max):
+        if derivative > 0.0:
+            candidate = (axis_min / derivative, axis_max / derivative)
+        elif derivative < 0.0:
+            candidate = (axis_max / derivative, axis_min / derivative)
+        else:
+            # Exact zero is intentional: tiny nonzero derivatives can limit V.
+            if not axis_min <= 0.0 <= axis_max:
+                return None
+            continue
+        interval = intersect_intervals(interval, candidate)
+    return interval
+
+
+def acceleration_limit_from_second_derivative(
+    derivative_min, derivative_max, axis_min, axis_max
+):
+    squared = velocity_limit_from_derivative(
+        derivative_min, derivative_max, axis_min, axis_max
+    )
+    if squared is None:
+        return None
+    return math.sqrt(squared[0]), math.sqrt(squared[1])
+
+
+# ============================================================
+# Input validation
+# ============================================================
+
+
+def require_finite(value, name):
+    if (not isinstance(value, (int, float)) or isinstance(value, bool)
+            or not math.isfinite(value)):
+        raise ValueError(name + " must be a finite number.")
+
+
+def validate_path(segments, total_length):
+    if not segments:
+        raise ValueError("The path contains no segments.")
+    require_finite(total_length, "Total path length")
+    for i, segment in enumerate(segments):
+        require_finite(segment.sb, f"Segment {i}: sb")
+        for poly in (segment.x, segment.y):
+            for value in (poly.a, poly.b, poly.c, poly.d):
+                require_finite(value, f"Segment {i}: Polynomial coefficient")
+    if segments[0].sb != 0.0:
+        raise ValueError("The first segment must start at zero for s(t) = V*t.")
+    for i, segment in enumerate(segments):
+        end = segments[i + 1].sb if i + 1 < len(segments) else total_length
+        if end <= segment.sb:
+            raise ValueError("sb must be strictly increasing; total length must be "
+                             "greater than the last segment start.")
+
+
+def get_limits():
+    limits = [(VX_MIN, VX_MAX), (VY_MIN, VY_MAX),
+              (AX_MIN, AX_MAX), (AY_MIN, AY_MAX),
+              (ALPHA_V_MIN, ALPHA_V_MAX), (ALPHA_A_MIN, ALPHA_A_MAX)]
+    # Convert degree limits once per optimization. All alpha polynomials use rad.
+    limits[4] = tuple(math.radians(value) for value in limits[4])
+    limits[5] = tuple(math.radians(value) for value in limits[5])
+    return limits
+
+
+# ============================================================
+# Segment calculations / main algorithm
+# ============================================================
+
+
+def calculate_segment_limit(segment, segment_length, limits=None):
+    if limits is None:
+        limits = get_limits()
+    alpha = alpha_polynomial(segment, 0.0)
+    derivatives = [
+        get_first_derivative_min_max(segment.x, segment_length),
+        get_first_derivative_min_max(segment.y, segment_length),
+        get_second_derivative_min_max(segment.x, segment_length),
+        get_second_derivative_min_max(segment.y, segment_length),
+        get_first_derivative_min_max(alpha, segment_length),
+        get_second_derivative_min_max(alpha, segment_length)
+    ]
+    interval = (0.0, math.inf)
+    for i, (derivative_min, derivative_max) in enumerate(derivatives):
+        lower, upper = limits[i]
+        if i in (2, 3, 5):
+            candidate = acceleration_limit_from_second_derivative(
+                derivative_min, derivative_max, lower, upper)
+        else:
+            candidate = velocity_limit_from_derivative(
+                derivative_min, derivative_max, lower, upper)
+        interval = intersect_intervals(interval, candidate)
+    segment.velocity_interval = interval
+    return interval
+
+
+def time_polynomial(poly, velocity):
+    return Polynomial3(poly.a, poly.b * velocity,
+                       poly.c * velocity**2, poly.d * velocity**3)
+
+
+def calculate_optimized_path(segments, total_length):
+    validate_path(segments, total_length)
+    limits = get_limits()
+    global_interval = (0.0, math.inf)
+    for i, segment in enumerate(segments):
+        end = segments[i + 1].sb if i + 1 < len(segments) else total_length
+        interval = calculate_segment_limit(segment, end - segment.sb, limits)
+        global_interval = intersect_intervals(global_interval, interval)
+    if global_interval is None or global_interval[1] <= 0.0:
+        raise ValueError("No positive constant path velocity "
+                         "satisfies all constraints.")
+    velocity = global_interval[1]
+    if not math.isfinite(velocity):
+        raise ValueError("The constraints provide no finite upper velocity bound; "
+                         "there is no finite maximum.")
+    timed_segments = []
+    alpha_start = calculate_alpha(segments[0], 0.0)
+    for i, segment in enumerate(segments):
+        end = segments[i + 1].sb if i + 1 < len(segments) else total_length
+        alpha = alpha_polynomial(segment, alpha_start)
+        timed_segments.append(TimedSegment(
+            segment.sb / velocity,
+            time_polynomial(segment.x, velocity),
+            time_polynomial(segment.y, velocity),
+            time_polynomial(alpha, velocity)
+        ))
+        # Integrate continuously without wrapping at +/- pi.
+        alpha_start = polynomial_value(alpha, end - segment.sb)
+    return TimedPath(velocity, total_length / velocity,
+                     timed_segments, global_interval)
+
+
+# ============================================================
+# Excel output
+# ============================================================
+
+
+def export_optimized_path(result, filename=OUTPUT_FILENAME):
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Timed polynomials"
+    sheet.append(["tb [s]", "A_x", "B_x", "C_x", "D_x",
+                  "A_y", "B_y", "C_y", "D_y",
+                  "A_alpha", "B_alpha", "C_alpha", "D_alpha"])
+    for segment in result.segments:
+        row = [segment.tb]
+        for poly in (segment.x, segment.y, segment.alpha):
+            row.extend([poly.a, poly.b, poly.c, poly.d])
+        sheet.append(row)
+    # As in the input, the final boundary has no polynomial coefficients.
+    sheet.append([result.total_time])
+    sheet.freeze_panes = "B2"
+    for column in sheet.columns:
+        sheet.column_dimensions[column[0].column_letter].width = 23
+    summary = workbook.create_sheet("Summary")
+    summary.append(["Quantity", "Value", "Unit"])
+    summary.append(["Constant path velocity", result.velocity, "m/s"])
+    summary.append(["Total time", result.total_time, "s"])
+    summary.append(["Polynomial form", "A + B*(t-tb) + C*(t-tb)^2 + D*(t-tb)^3"])
+    summary.append(["Position unit", "m"])
+    summary.append(["Alpha unit", "rad"])
+    summary.column_dimensions["A"].width = 28
+    summary.column_dimensions["B"].width = 58
+    try:
+        workbook.save(filename)
+    finally:
+        workbook.close()
