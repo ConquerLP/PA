@@ -18,7 +18,7 @@ def main():
     except (ValueError, OSError) as error:
         print("Error:", error)
         return
-    show_diagrams(result, args.inputfile)
+    show_diagrams(result, total_length, args.inputfile)
 
 
 if __name__ == "__main__":
