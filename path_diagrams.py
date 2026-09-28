@@ -35,11 +35,12 @@ def create_diagrams(result):
                  segment.tb + 2.0 * duration / 3.0, end)
         x = bezier_values(segment.x, duration)
         y = bezier_values(segment.y, duration)
-        alpha = tuple(math.degrees(value)
-                      for value in bezier_values(segment.alpha, duration))
+        # Sampling is only for rendering atan2, never for optimization.
+        plot_times = [duration*j/80 for j in range(81)]
+        alpha = [math.degrees(segment.alpha.value(t)) for t in plot_times]
         add_curve(x_axis, times, x, "tab:blue")
         add_curve(y_axis, times, y, "tab:orange")
-        add_curve(alpha_axis, times, alpha, "tab:purple")
+        alpha_axis.plot([segment.tb+t for t in plot_times], alpha, color="tab:purple")
         add_curve(position_axis, x, y, "tab:green")
     for axis, title, label in ((x_axis, "x(t)", "x [m]"),
                                (y_axis, "y(t)", "y [m]"),

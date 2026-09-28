@@ -212,22 +212,162 @@ def calculate_alpha(segment, u):
     return math.atan2(dy, dx)
 
 
-def alpha_polynomial(segment, alpha_start):
-    x, y = segment.x, segment.y
-    return Polynomial3(
-        alpha_start,
-        2.0 * (x.b * y.c - y.b * x.c),
-        3.0 * (x.b * y.d - y.b * x.d),
-        2.0 * (x.c * y.d - y.c * x.d)
-    )
+# Coefficient lists below are in ascending order: c[0] + c[1]*z + ...
+# Root finding always uses z in [0, 1], independent of segment length.
+def poly_value(coefficients, z):
+    value = 0.0
+    for coefficient in reversed(coefficients):
+        value = value * z + coefficient
+    return value
+
+
+def poly_derivative(c):
+    return [i * c[i] for i in range(1, len(c))] or [0.0]
+
+
+def poly_product(a, b):
+    result = [0.0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            result[i + j] += x * y
+    return result
+
+
+def poly_subtract(a, b):
+    return [(a[i] if i < len(a) else 0.0) -
+            (b[i] if i < len(b) else 0.0)
+            for i in range(max(len(a), len(b)))]
+
+
+def polynomial_roots(c):
+    """Real roots on [0, 1], using derivative isolation and bisection.
+
+    Float approximation, not a symbolic root solver. Near-zero stationary
+    points are retained too, so even-multiplicity roots are not discarded.
+    No path sampling or external numerical library is used.
+    """
+    c = list(c)
+    while len(c) > 1 and c[-1] == 0.0:
+        c.pop()
+    scale = max(abs(value) for value in c)
+    if scale == 0.0 or len(c) == 1:
+        return []
+    c = [value / scale for value in c]
+    if len(c) == 2:
+        root = -c[0] / c[1]
+        return [min(1.0, max(0.0, root))] if -1e-14 <= root <= 1 + 1e-14 else []
+    points = [0.0] + polynomial_roots(poly_derivative(c)) + [1.0]
+    tolerance = 64.0 * math.ulp(1.0) * sum(abs(value) for value in c)
+    roots = [z for z in points if abs(poly_value(c, z)) <= tolerance]
+    for left, right in zip(points, points[1:]):
+        fl, fr = poly_value(c, left), poly_value(c, right)
+        if not ((fl < 0 < fr) or (fr < 0 < fl)):
+            continue
+        for iteration in range(60):
+            middle = (left + right) / 2.0
+            if middle == left or middle == right:
+                break
+            fm = poly_value(c, middle)
+            if fm == 0.0:
+                left = right = middle
+                break
+            if (fl < 0 < fm) or (fm < 0 < fl):
+                right = middle
+            else:
+                left, fl = middle, fm
+        roots.append((left + right) / 2.0)
+    unique = []
+    for root in sorted(roots):
+        if not unique or root - unique[-1] > 1e-14:
+            unique.append(root)
+    return unique
+
+
+def tangent_coefficients(segment, length):
+    x = [segment.x.b, 2 * segment.x.c * length, 3 * segment.x.d * length**2]
+    y = [segment.y.b, 2 * segment.y.c * length, 3 * segment.y.d * length**2]
+    scale = max(abs(v) for v in x + y)
+    if scale == 0.0:
+        raise ValueError("The tangent is zero; its angle is undefined.")
+    return [v / scale for v in x], [v / scale for v in y]
+
+
+def angle_derivatives(x, y, z):
+    dx, dy = poly_derivative(x), poly_derivative(y)
+    xx, yy = poly_value(x, z), poly_value(y, z)
+    xd, yd = poly_value(dx, z), poly_value(dy, z)
+    q = xx*xx + yy*yy
+    if q <= 1e-24:
+        raise ValueError("The tangent is zero or numerically singular; its angle is undefined.")
+    n = xx*yd - yy*xd
+    nd = xx*poly_value(poly_derivative(dy), z) - yy*poly_value(poly_derivative(dx), z)
+    qd = 2*(xx*xd + yy*yd)
+    return n/q, (nd*q - n*qd)/(q*q)
+
+
+def get_alpha_min_max(segment, length):
+    x, y = tangent_coefficients(segment, length)
+    n = poly_subtract(poly_product(x, poly_derivative(y)),
+                      poly_product(y, poly_derivative(x)))
+    # Highest terms cancel identically: N has degree at most two.
+    n = n[:3]
+    q = poly_subtract(poly_product(x, x), [-v for v in poly_product(y, y)])
+    qd = poly_derivative(q)
+    r = poly_subtract(poly_product(poly_derivative(n), q), poly_product(n, qd))
+    h = poly_subtract(poly_product(poly_derivative(r), q),
+                      [2*v for v in poly_product(r, qd)])
+    # Check the denominator at its extrema, not on a sampled grid.
+    for z in [0.0, 1.0] + polynomial_roots(qd):
+        angle_derivatives(x, y, z)
+    first = [angle_derivatives(x, y, z)[0] / length
+             for z in [0.0, 1.0] + polynomial_roots(r)]
+    second = [angle_derivatives(x, y, z)[1] / length**2
+              for z in [0.0, 1.0] + polynomial_roots(h)]
+    return (min(first), max(first)), (min(second), max(second))
 
 
 def calculate_alpha_prime(segment, u):
-    return polynomial_first_derivative(alpha_polynomial(segment, 0.0), u)
+    x, y = tangent_coefficients(segment, 1.0)
+    return angle_derivatives(x, y, u)[0]
 
 
 def calculate_alpha_second(segment, u):
-    return polynomial_second_derivative(alpha_polynomial(segment, 0.0), u)
+    x, y = tangent_coefficients(segment, 1.0)
+    return angle_derivatives(x, y, u)[1]
+
+
+class TangentAngle:
+    """Exact atan2 representation with continuous branches, not a cubic."""
+    def __init__(self, x, y, duration, previous=None):
+        self.x, self.y, self.duration = x, y, duration
+        tx = [x.b, 2*x.c*duration, 3*x.d*duration**2]
+        ty = [y.b, 2*y.c*duration, 3*y.d*duration**2]
+        boundaries = [0.0] + [z for z in polynomial_roots(ty) if 0 < z < 1] + [1.0]
+        self.branches = []
+        raw = math.atan2(y.b, x.b)
+        anchor = raw if previous is None else self.near(raw, previous)
+        for left, right in zip(boundaries, boundaries[1:]):
+            middle = (left + right)/2
+            raw = math.atan2(poly_value(ty, middle), poly_value(tx, middle))
+            anchor = self.near(raw, anchor)
+            self.branches.append((right, anchor))
+            raw_end = math.atan2(poly_value(ty, right), poly_value(tx, right))
+            anchor = self.near(raw_end, anchor)
+
+    @staticmethod
+    def near(angle, reference):
+        return angle + 2*math.pi*round((reference-angle)/(2*math.pi))
+
+    def value(self, time):
+        z = time/self.duration
+        anchor = self.branches[-1][1]
+        for end, reference in self.branches:
+            if z <= end:
+                anchor = reference
+                break
+        raw = math.atan2(polynomial_first_derivative(self.y, time),
+                         polynomial_first_derivative(self.x, time))
+        return self.near(raw, anchor)
 
 
 # ============================================================
@@ -365,7 +505,7 @@ def get_limits():
     limits = [(VX_MIN, VX_MAX), (VY_MIN, VY_MAX),
               (AX_MIN, AX_MAX), (AY_MIN, AY_MAX),
               (ALPHA_V_MIN, ALPHA_V_MAX), (ALPHA_A_MIN, ALPHA_A_MAX)]
-    # Convert degree limits once per optimization. All alpha polynomials use rad.
+    # Convert degree limits once per optimization. All angle calculations use rad.
     limits[4] = tuple(math.radians(value) for value in limits[4])
     limits[5] = tuple(math.radians(value) for value in limits[5])
     return limits
@@ -379,14 +519,14 @@ def get_limits():
 def calculate_segment_limit(segment, segment_length, limits=None):
     if limits is None:
         limits = get_limits()
-    alpha = alpha_polynomial(segment, 0.0)
+    alpha_first, alpha_second = get_alpha_min_max(segment, segment_length)
     derivatives = [
         get_first_derivative_min_max(segment.x, segment_length),
         get_first_derivative_min_max(segment.y, segment_length),
         get_second_derivative_min_max(segment.x, segment_length),
         get_second_derivative_min_max(segment.y, segment_length),
-        get_first_derivative_min_max(alpha, segment_length),
-        get_second_derivative_min_max(alpha, segment_length)
+        alpha_first,
+        alpha_second
     ]
     interval = (0.0, math.inf)
     for i, (derivative_min, derivative_max) in enumerate(derivatives):
@@ -422,18 +562,15 @@ def calculate_optimized_path(segments, total_length):
         raise ValueError("The constraints provide no finite upper velocity bound; "
                          "there is no finite maximum.")
     timed_segments = []
-    alpha_start = calculate_alpha(segments[0], 0.0)
+    alpha_start = None
     for i, segment in enumerate(segments):
         end = segments[i + 1].sb if i + 1 < len(segments) else total_length
-        alpha = alpha_polynomial(segment, alpha_start)
-        timed_segments.append(TimedSegment(
-            segment.sb / velocity,
-            time_polynomial(segment.x, velocity),
-            time_polynomial(segment.y, velocity),
-            time_polynomial(alpha, velocity)
-        ))
-        # Integrate continuously without wrapping at +/- pi.
-        alpha_start = polynomial_value(alpha, end - segment.sb)
+        duration = (end - segment.sb) / velocity
+        x = time_polynomial(segment.x, velocity)
+        y = time_polynomial(segment.y, velocity)
+        alpha = TangentAngle(x, y, duration, alpha_start)
+        timed_segments.append(TimedSegment(segment.sb / velocity, x, y, alpha))
+        alpha_start = alpha.value(duration)
     return TimedPath(velocity, total_length / velocity,
                      timed_segments, global_interval)
 
@@ -449,11 +586,12 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
     sheet.title = "Timed polynomials"
     sheet.append(["tb [s]", "A_x", "B_x", "C_x", "D_x",
                   "A_y", "B_y", "C_y", "D_y",
-                  "A_alpha", "B_alpha", "C_alpha", "D_alpha"])
+                  "Alpha start [rad]"])
     for segment in result.segments:
         row = [segment.tb]
-        for poly in (segment.x, segment.y, segment.alpha):
+        for poly in (segment.x, segment.y):
             row.extend([poly.a, poly.b, poly.c, poly.d])
+        row.append(segment.alpha.value(0.0))
         sheet.append(row)
     # As in the input, the final boundary has no polynomial coefficients.
     sheet.append([result.total_time])
@@ -467,6 +605,19 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
     summary.append(["Polynomial form", "A + B*(t-tb) + C*(t-tb)^2 + D*(t-tb)^3"])
     summary.append(["Position unit", "m"])
     summary.append(["Alpha unit", "rad"])
+    summary.append(["Alpha formula (math)", "atan2(B_y+2*C_y*tau+3*D_y*tau^2, B_x+2*C_x*tau+3*D_x*tau^2)"])
+    summary.append(["Local time", "tau = t - tb"])
+    summary.append(["Alpha continuity", "Unwrap atan2 continuously from Alpha start; alpha is not a cubic."])
+    summary.append(["Excel ATAN2", "Excel uses ATAN2(x, y), unlike math.atan2(y, x)."])
+    branches = workbook.create_sheet("Alpha branches")
+    branches.append(["Segment (0-based)", "Local time start [s]", "Local time end [s]", "Reference [rad]"])
+    for i, segment in enumerate(result.segments):
+        start = 0.0
+        for end, reference in segment.alpha.branches:
+            end *= segment.alpha.duration
+            branches.append([i, start, end, reference])
+            start = end
+    summary.append(["Branch evaluation", "alpha = raw + 2*pi*round((reference-raw)/(2*pi)); use Alpha branches."])
     summary.column_dimensions["A"].width = 28
     summary.column_dimensions["B"].width = 58
     try:
