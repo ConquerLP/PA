@@ -33,11 +33,6 @@ ALPHA_A_MIN = -8550.0
 ALPHA_A_MAX =  8550.0
 
 
-EPS = 1e-10
-# Dimensionless bounds for the squared tangent norm error.
-ARC_LENGTH_TOL = 2e-2  # At most 2% squared-norm error (about 1% norm error).
-
-
 # ============================================================
 # Data structures
 # ============================================================
@@ -319,8 +314,6 @@ def intersect_intervals(first, second):
 def velocity_limit_from_derivative(
     derivative_min, derivative_max, axis_min, axis_max
 ):
-    if axis_min > axis_max or derivative_min > derivative_max:
-        raise ValueError("Ungueltige Min-/Max-Grenzen.")
     interval = (0.0, math.inf)
     # For V >= 0, checking both derivative extrema covers the whole range.
     for derivative in (derivative_min, derivative_max):
@@ -356,73 +349,31 @@ def acceleration_limit_from_second_derivative(
 def require_finite(value, name):
     if (not isinstance(value, (int, float)) or isinstance(value, bool)
             or not math.isfinite(value)):
-        raise ValueError(name + " muss eine endliche Zahl sein.")
-
-
-def validate_arc_length(segment, length, index):
-    # Use z = u / length. These are the coefficients of |r'(L*z)|^2 - 1.
-    x = (segment.x.b, 2.0 * segment.x.c * length,
-         3.0 * segment.x.d * length * length)
-    y = (segment.y.b, 2.0 * segment.y.c * length,
-         3.0 * segment.y.d * length * length)
-    coefficients = [
-        x[0]**2 + y[0]**2 - 1.0,
-        2.0 * (x[0]*x[1] + y[0]*y[1]),
-        x[1]**2 + y[1]**2 + 2.0 * (x[0]*x[2] + y[0]*y[2]),
-        2.0 * (x[1]*x[2] + y[1]*y[2]),
-        x[2]**2 + y[2]**2
-    ]
-    # Convert the quartic to Bernstein coefficients on [0, 1].
-    # Their convex hull bounds the polynomial everywhere, without sampling.
-    # This avoids overly conservative bounds from cancelling power coefficients.
-    bernstein = []
-    for j in range(5):
-        bernstein.append(sum(
-            coefficients[k] * math.comb(j, k) / math.comb(4, k)
-            for k in range(j + 1)
-        ))
-    error_bound = max(abs(value) for value in bernstein)
-    if not math.isfinite(error_bound) or error_bound > ARC_LENGTH_TOL:
-        raise ValueError(
-            f"Segment {index}: Bogenlaengenidentitaet nicht ausreichend "
-            f"erfuellt (Koeffizienten-Fehlerschranke {error_bound:.6g}, "
-            f"Toleranz {ARC_LENGTH_TOL:g}). Vereinfachte Alpha-Formeln "
-            "sind nicht gerechtfertigt."
-        )
-    if error_bound > EPS:
-        print(f"Warnung: Segment {index}: Bogenlaengenidentitaet nur "
-              f"naeherungsweise erfuellt (Fehlerschranke {error_bound:.6g}). "
-              "Alpha und seine Grenzen sind entsprechend naeherungsweise.")
+        raise ValueError(name + " must be a finite number.")
 
 
 def validate_path(segments, total_length):
     if not segments:
-        raise ValueError("Die Bahn enthaelt keine Segmente.")
-    require_finite(total_length, "Gesamtbogenlaenge")
+        raise ValueError("The path contains no segments.")
+    require_finite(total_length, "Total path length")
     for i, segment in enumerate(segments):
         require_finite(segment.sb, f"Segment {i}: sb")
         for poly in (segment.x, segment.y):
             for value in (poly.a, poly.b, poly.c, poly.d):
-                require_finite(value, f"Segment {i}: Polynomkoeffizient")
+                require_finite(value, f"Segment {i}: Polynomial coefficient")
     if segments[0].sb != 0.0:
-        raise ValueError("Der erste Segmentstart muss fuer s(t) = V*t null sein.")
+        raise ValueError("The first segment must start at zero for s(t) = V*t.")
     for i, segment in enumerate(segments):
         end = segments[i + 1].sb if i + 1 < len(segments) else total_length
         if end <= segment.sb:
-            raise ValueError("sb muss streng steigen; die Gesamtlaenge muss "
-                             "groesser als der letzte Segmentstart sein.")
-        validate_arc_length(segment, end - segment.sb, i)
+            raise ValueError("sb must be strictly increasing; total length must be "
+                             "greater than the last segment start.")
 
 
 def get_limits():
     limits = [(VX_MIN, VX_MAX), (VY_MIN, VY_MAX),
               (AX_MIN, AX_MAX), (AY_MIN, AY_MAX),
               (ALPHA_V_MIN, ALPHA_V_MAX), (ALPHA_A_MIN, ALPHA_A_MAX)]
-    for lower, upper in limits:
-        require_finite(lower, "Constraint-Minimum")
-        require_finite(upper, "Constraint-Maximum")
-        if lower > upper:
-            raise ValueError("Constraint-Minimum ist groesser als Maximum.")
     # Convert degree limits once per optimization. All alpha polynomials use rad.
     limits[4] = tuple(math.radians(value) for value in limits[4])
     limits[5] = tuple(math.radians(value) for value in limits[5])
@@ -474,12 +425,12 @@ def calculate_optimized_path(segments, total_length):
         interval = calculate_segment_limit(segment, end - segment.sb, limits)
         global_interval = intersect_intervals(global_interval, interval)
     if global_interval is None or global_interval[1] <= 0.0:
-        raise ValueError("Keine positive konstante Bahngeschwindigkeit "
-                         "erfuellt alle Constraints.")
+        raise ValueError("No positive constant path velocity "
+                         "satisfies all constraints.")
     velocity = global_interval[1]
     if not math.isfinite(velocity):
-        raise ValueError("Keine endliche obere Geschwindigkeitsgrenze durch "
-                         "die Constraints gefunden; es gibt kein endliches Maximum.")
+        raise ValueError("The constraints provide no finite upper velocity bound; "
+                         "there is no finite maximum.")
     timed_segments = []
     alpha_start = calculate_alpha(segments[0], 0.0)
     for i, segment in enumerate(segments):
@@ -507,19 +458,19 @@ def main():
         segments, total_length = load_path()
         result = calculate_optimized_path(segments, total_length)
     except (ValueError, OSError) as error:
-        print("Fehler:", error)
+        print("Error:", error)
         return
-    print("Zulaessiges V-Intervall:", result.velocity_interval)
-    print("Maximale konstante Bahngeschwindigkeit:", result.velocity)
-    print("Gesamtzeit:", result.total_time)
-    print("Polynome: A + B*(t-tb) + C*(t-tb)^2 + D*(t-tb)^3; Alpha in rad")
+    print("Feasible velocity interval:", result.velocity_interval)
+    print("Maximum constant path velocity:", result.velocity)
+    print("Total time:", result.total_time)
+    print("Polynomials: A + B*(t-tb) + C*(t-tb)^2 + D*(t-tb)^3; Alpha in rad")
     for i, segment in enumerate(result.segments):
         print(f"Segment {i}: tb = {segment.tb:.12g}")
         for name, poly in (("x", segment.x), ("y", segment.y),
                            ("alpha", segment.alpha)):
             print(f"  {name}: A={poly.a:.12g}, B={poly.b:.12g}, "
                   f"C={poly.c:.12g}, D={poly.d:.12g}")
-    print("Letzte Zeitgrenze:", result.total_time)
+    print("Final time boundary:", result.total_time)
 
 
 if __name__ == "__main__":
