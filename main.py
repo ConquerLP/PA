@@ -1,14 +1,13 @@
 import argparse
 
-from path_optimizer import (FILENAME, load_path, extract_weld_path,
+from path_optimizer import (load_path, extract_weld_path,
                             calculate_optimized_path, export_optimized_path)
 from path_diagrams import show_diagrams
 
 
 def main():
     parser = argparse.ArgumentParser(description="Optimize a weld path from an Excel file.")
-    parser.add_argument("inputfile", nargs="?", default=FILENAME,
-                        help="Input Excel file (default: %(default)s)")
+    parser.add_argument("inputfile", help="Input Excel file")
     args = parser.parse_args()
     try:
         segments, total_length = load_path(args.inputfile)

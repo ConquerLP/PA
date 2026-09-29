@@ -2,7 +2,6 @@ import math
 import openpyxl
 
 
-FILENAME = "input/Seam_1_coefficients.xlsx"
 OUTPUT_FILENAME = "optimized_path.xlsx"
 OFFSET_LENGTH = 0.15  # Offset at each end of the input path, in metres.
 
@@ -75,7 +74,7 @@ class TimedPath:
 # File I/O
 # ============================================================
 
-def load_path(filename=FILENAME):
+def load_path(filename):
     workbook = openpyxl.load_workbook(filename, data_only=True)
     sheet = workbook.active
 
