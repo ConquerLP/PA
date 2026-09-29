@@ -45,7 +45,7 @@ def create_diagrams(result, total_length, inputfile=""):
     for axis, title, label in ((x_axis, "x(t)", "x [m]"),
                                (y_axis, "y(t)", "y [m]"),
                                (alpha_axis, "alpha(t)", "alpha [°/deg]")):
-        axis.set(title=title, xlabel="Time [s]", ylabel=label)
+        axis.set(title=title, xlabel="time [s]", ylabel=label)
         axis.autoscale_view()
         axis.set_xlim(0.0, result.total_time)
         axis.grid(True, alpha=0.3)
