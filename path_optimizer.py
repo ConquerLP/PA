@@ -60,6 +60,9 @@ class TimedSegment:
         self.x = x
         self.y = y
         self.alpha = alpha
+        # Store the segment-start angle in the result before exporting.
+        self.alpha_start_rad = alpha.value(0.0)
+        self.alpha_start_deg = math.degrees(self.alpha_start_rad)
 
 
 class TimedPath:
@@ -583,26 +586,21 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = "Timed polynomials"
-    sheet.append(["tb [s]", "A_x", "B_x", "C_x", "D_x",
-                  "A_y", "B_y", "C_y", "D_y",
-                  "Alpha [rad]", "Alpha [deg]", "t [s]", "V_max [m/s]"])
-    for row_number, segment in enumerate(result.segments, start=2):
+    sheet.append(["tb [s]", "coeff_a_x", "coeff_b_x", "coeff_c_x", "coeff_d_x",
+                  "coeff_A_y", "coeff_b_y", "coeff_c_y", "coeff_d_y",
+                  "alpha [rad]", "alpha [deg]", "v_max [m/s]"])
+    for segment in result.segments:
         row = [segment.tb]
         for poly in (segment.x, segment.y):
             row.extend([poly.a, poly.b, poly.c, poly.d])
-        # Excel ATAN2 takes (x, y), whereas math.atan2 takes (y, x).
-        # t is an editable absolute time; the polynomials use tau = t - tb.
-        tau = f"(L{row_number}-A{row_number})"
-        dx = f"C{row_number}+2*D{row_number}*{tau}+3*E{row_number}*{tau}^2"
-        dy = f"G{row_number}+2*H{row_number}*{tau}+3*I{row_number}*{tau}^2"
-        row.extend([f"=ATAN2({dx},{dy})", f"=DEGREES(J{row_number})", segment.tb])
+        row.extend([segment.alpha_start_rad, segment.alpha_start_deg])
         sheet.append(row)
     # Final boundary has no polynomial coefficients, as in the input file.
     sheet.append([result.total_time])
-    sheet["M2"] = result.velocity
+    sheet["L2"] = result.velocity
     sheet.freeze_panes = "B2"
     for column in sheet.columns:
-        sheet.column_dimensions[column[0].column_letter].width = 23
+        sheet.column_dimensions[column[0].column_letter].width = 15
     try:
         workbook.save(filename)
     finally:
