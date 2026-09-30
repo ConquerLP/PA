@@ -25,13 +25,13 @@ AX_MAX =  3.0
 AY_MIN = -4.0
 AY_MAX =  4.0
 
-# V in ° / s
-ALPHA_V_MIN = -45600.0 / 60.0
-ALPHA_V_MAX =  45600.0 / 60.0
+# Input in degrees/s; stored in radians/s.
+ALPHA_V_MIN = math.radians(-45600.0 / 60.0)
+ALPHA_V_MAX = math.radians(45600.0 / 60.0)
 
-# A in ° / s ^ 2
-ALPHA_A_MIN = -8550.0
-ALPHA_A_MAX =  8550.0
+# Input in degrees/s^2; stored in radians/s^2.
+ALPHA_A_MIN = math.radians(-8550.0)
+ALPHA_A_MAX = math.radians(8550.0)
 
 
 # ============================================================
@@ -167,8 +167,8 @@ def polynomial_value(poly, u):
     return (
         poly.a
         + poly.b * u
-        + poly.c * u * u
-        + poly.d * u * u * u
+        + poly.c * u ** 2
+        + poly.d * u ** 3
     )
 
 
@@ -176,7 +176,7 @@ def polynomial_first_derivative(poly, u):
     return (
         poly.b
         + 2.0 * poly.c * u
-        + 3.0 * poly.d * u * u
+        + 3.0 * poly.d * u ** 2
     )
 
 
@@ -231,7 +231,6 @@ def poly_subtract(a, b):
 
 def polynomial_roots(c):
     """Real roots on [0, 1], using derivative isolation and bisection.
-
     Float approximation, not a symbolic root solver. Near-zero stationary
     points are retained too, so even-multiplicity roots are not discarded.
     No path sampling or external numerical library is used.
@@ -371,34 +370,18 @@ def add_candidate(candidates, u, segment_length):
 
 def get_first_derivative_candidates(poly, segment_length):
     candidates = []
-
     candidates.append(0.0)
     candidates.append(segment_length)
-
-    # Extremum of:
-    #
-    # p'(u) = b + 2cu + 3du²
-    #
-    # p''(u) = 2c + 6du = 0
-    #
-    # u = -c / (3d)
-
     if poly.d != 0.0:
         u = -poly.c / (3.0 * poly.d)
         add_candidate(candidates, u, segment_length)
-
     return candidates
 
 
 def get_second_derivative_candidates(segment_length):
     candidates = []
-
-    # p''(u) is linear, therefore its extrema
-    # are always at the segment boundaries.
-
     candidates.append(0.0)
     candidates.append(segment_length)
-
     return candidates
 
 
@@ -411,38 +394,30 @@ def get_first_derivative_min_max(poly, segment_length):
         poly,
         segment_length
     )
-
     first_value = polynomial_first_derivative(
         poly,
         candidates[0]
     )
-
     value_min = first_value
     value_max = first_value
-
     for i in range(1, len(candidates)):
         value = polynomial_first_derivative(
             poly,
             candidates[i]
         )
-
         value_min = minimum(value_min, value)
         value_max = maximum(value_max, value)
-
     return value_min, value_max
 
 
 def get_second_derivative_min_max(poly, segment_length):
     value_0 = polynomial_second_derivative(poly, 0.0)
-
     value_1 = polynomial_second_derivative(
         poly,
         segment_length
     )
-
     value_min = minimum(value_0, value_1)
     value_max = maximum(value_0, value_1)
-
     return value_min, value_max
 
 
@@ -491,43 +466,26 @@ def acceleration_limit_from_second_derivative(
     return math.sqrt(squared[0]), math.sqrt(squared[1])
 
 
-def get_limits():
-    limits = [(VX_MIN, VX_MAX), (VY_MIN, VY_MAX),
-              (AX_MIN, AX_MAX), (AY_MIN, AY_MAX),
-              (ALPHA_V_MIN, ALPHA_V_MAX), (ALPHA_A_MIN, ALPHA_A_MAX)]
-    # Convert degree limits once per optimization. All angle calculations use rad.
-    limits[4] = tuple(math.radians(value) for value in limits[4])
-    limits[5] = tuple(math.radians(value) for value in limits[5])
-    return limits
-
-
 # ============================================================
 # Segment calculations / main algorithm
 # ============================================================
 
 
-def calculate_segment_limit(segment, segment_length, limits=None):
-    if limits is None:
-        limits = get_limits()
+def calculate_segment_limit(segment, segment_length):
     alpha_first, alpha_second = get_alpha_min_max(segment, segment_length)
-    derivatives = [
-        get_first_derivative_min_max(segment.x, segment_length),
-        get_first_derivative_min_max(segment.y, segment_length),
-        get_second_derivative_min_max(segment.x, segment_length),
-        get_second_derivative_min_max(segment.y, segment_length),
-        alpha_first,
-        alpha_second
-    ]
     interval = (0.0, math.inf)
-    for i, (derivative_min, derivative_max) in enumerate(derivatives):
-        lower, upper = limits[i]
-        if i in (2, 3, 5):
-            candidate = acceleration_limit_from_second_derivative(
-                derivative_min, derivative_max, lower, upper)
-        else:
-            candidate = velocity_limit_from_derivative(
-                derivative_min, derivative_max, lower, upper)
-        interval = intersect_intervals(interval, candidate)
+    interval = intersect_intervals(interval, velocity_limit_from_derivative(
+        *get_first_derivative_min_max(segment.x, segment_length), VX_MIN, VX_MAX))
+    interval = intersect_intervals(interval, velocity_limit_from_derivative(
+        *get_first_derivative_min_max(segment.y, segment_length), VY_MIN, VY_MAX))
+    interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
+        *get_second_derivative_min_max(segment.x, segment_length), AX_MIN, AX_MAX))
+    interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
+        *get_second_derivative_min_max(segment.y, segment_length), AY_MIN, AY_MAX))
+    interval = intersect_intervals(interval, velocity_limit_from_derivative(
+        *alpha_first, ALPHA_V_MIN, ALPHA_V_MAX))
+    interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
+        *alpha_second, ALPHA_A_MIN, ALPHA_A_MAX))
     segment.velocity_interval = interval
     return interval
 
@@ -538,11 +496,10 @@ def time_polynomial(poly, velocity):
 
 
 def calculate_optimized_path(segments, total_length):
-    limits = get_limits()
     global_interval = (0.0, math.inf)
     for i, segment in enumerate(segments):
         end = segments[i + 1].sb if i + 1 < len(segments) else total_length
-        interval = calculate_segment_limit(segment, end - segment.sb, limits)
+        interval = calculate_segment_limit(segment, end - segment.sb)
         global_interval = intersect_intervals(global_interval, interval)
     if global_interval is None or global_interval[1] <= 0.0:
         raise ValueError("No positive constant path velocity "
