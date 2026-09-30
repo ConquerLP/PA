@@ -55,14 +55,14 @@ class Segment:
 
 
 class TimedSegment:
-    def __init__(self, tb, x, y, alpha):
+    def __init__(self, tb, x, y, alpha, velocity_interval):
         self.tb = tb
         self.x = x
         self.y = y
         self.alpha = alpha
-        # Store the segment-start angle in the result before exporting.
         self.alpha_start_rad = alpha.value(0.0)
         self.alpha_start_deg = math.degrees(self.alpha_start_rad)
+        self.velocity_interval = velocity_interval
 
 
 class TimedPath:
@@ -80,44 +80,32 @@ class TimedPath:
 def load_path(filename):
     workbook = openpyxl.load_workbook(filename, data_only=True)
     sheet = workbook.active
-
     segments = []
     row = 2
     total_length = 0.0
-
     while True:
         sb = sheet.cell(row, 1).value
-
         if sb is None:
             break
-
         a_x = sheet.cell(row, 2).value
-
-        # Last row only contains total path length
         if a_x is None:
             total_length = sb
             break
-
         x = Polynomial3(
             sheet.cell(row, 2).value,
             sheet.cell(row, 3).value,
             sheet.cell(row, 4).value,
             sheet.cell(row, 5).value
         )
-
         y = Polynomial3(
             sheet.cell(row, 6).value,
             sheet.cell(row, 7).value,
             sheet.cell(row, 8).value,
             sheet.cell(row, 9).value
         )
-
         segments.append(Segment(sb, x, y))
-
         row += 1
-
     workbook.close()
-
     return segments, total_length
 
 
@@ -571,7 +559,8 @@ def calculate_optimized_path(segments, total_length):
         x = time_polynomial(segment.x, velocity)
         y = time_polynomial(segment.y, velocity)
         alpha = TangentAngle(x, y, duration, alpha_start)
-        timed_segments.append(TimedSegment(segment.sb / velocity, x, y, alpha))
+        timed_segments.append(TimedSegment(segment.sb / velocity, x, y, alpha,
+                                          segment.velocity_interval))
         alpha_start = alpha.value(duration)
     return TimedPath(velocity, total_length / velocity,
                      timed_segments, global_interval)
@@ -593,11 +582,10 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
         row = [segment.tb]
         for poly in (segment.x, segment.y):
             row.extend([poly.a, poly.b, poly.c, poly.d])
-        row.extend([segment.alpha_start_rad, segment.alpha_start_deg])
+        row.extend([segment.alpha_start_rad, segment.alpha_start_deg,
+                    segment.velocity_interval[1]])
         sheet.append(row)
-    # Final boundary has no polynomial coefficients, as in the input file.
-    sheet.append([result.total_time])
-    sheet["L2"] = result.velocity
+    sheet.append([result.total_time] + [None] * 10 + [result.velocity])
     sheet.freeze_panes = "B2"
     for column in sheet.columns:
         sheet.column_dimensions[column[0].column_letter].width = 15
