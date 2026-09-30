@@ -1,4 +1,5 @@
 import math
+from numbers import Real
 import openpyxl
 
 
@@ -38,12 +39,122 @@ ALPHA_A_MAX = math.radians(8550.0)
 # Data structures
 # ============================================================
 
-class Polynomial3:
-    def __init__(self, a, b, c, d):
-        self.a = a
-        self.b = b
-        self.c = c
-        self.d = d
+class Polynomial:
+    """Coefficients in ascending order: c[0] + c[1]*u + ... .
+
+    Operations return new polynomials and preserve supplied trailing zeros.
+    """
+
+    def __init__(self, coefficients):
+        self.coefficients = tuple(coefficients) or (0.0,)
+
+    def coefficient(self, power):
+        if power < 0:
+            raise ValueError("Coefficient power must be nonnegative.")
+        return self.coefficients[power] if power < len(self.coefficients) else 0.0
+
+    def value(self, u):
+        value = 0.0
+        for coefficient in reversed(self.coefficients):
+            value = value * u + coefficient
+        return value
+
+    def derivative(self, order=1):
+        if not isinstance(order, int) or order < 0:
+            raise ValueError("Derivative order must be a nonnegative integer.")
+        coefficients = self.coefficients
+        for _ in range(order):
+            coefficients = tuple(i * coefficients[i]
+                                 for i in range(1, len(coefficients))) or (0.0,)
+        return Polynomial(coefficients)
+
+    def __add__(self, other):
+        if not isinstance(other, Polynomial):
+            return NotImplemented
+        return Polynomial(self.coefficient(i) + other.coefficient(i)
+                          for i in range(max(len(self.coefficients), len(other.coefficients))))
+
+    def __sub__(self, other):
+        if not isinstance(other, Polynomial):
+            return NotImplemented
+        return Polynomial(self.coefficient(i) - other.coefficient(i)
+                          for i in range(max(len(self.coefficients), len(other.coefficients))))
+
+    def __mul__(self, other):
+        if isinstance(other, Real):
+            return Polynomial(c * other for c in self.coefficients)
+        if not isinstance(other, Polynomial):
+            return NotImplemented
+        result = [0.0] * (len(self.coefficients) + len(other.coefficients) - 1)
+        for i, x in enumerate(self.coefficients):
+            for j, y in enumerate(other.coefficients):
+                result[i + j] += x * y
+        return Polynomial(result)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, scalar):
+        if not isinstance(scalar, Real):
+            return NotImplemented
+        return Polynomial(c / scalar for c in self.coefficients)
+
+    def scale_argument(self, factor):
+        """Return p(factor*u), distinct from multiplying p(u) by factor."""
+        return Polynomial(c * factor**i for i, c in enumerate(self.coefficients))
+
+    def min_max(self, lower, upper):
+        candidates = [lower, upper] + self.derivative().roots(lower, upper)
+        values = [self.value(u) for u in candidates]
+        return min(values), max(values)
+
+    def roots(self, lower=0.0, upper=1.0):
+        """Real roots on a finite closed interval, using derivative isolation and bisection.
+        Float approximation, not a symbolic root solver. Near-zero stationary
+        points are retained too, so even-multiplicity roots are not discarded.
+        No path sampling or external numerical library is used.
+        """
+        if not (math.isfinite(lower) and math.isfinite(upper)) or lower > upper:
+            raise ValueError("Root bounds must be finite and ordered.")
+        c = list(self.coefficients)
+        while len(c) > 1 and c[-1] == 0.0:
+            c.pop()
+        scale = max(abs(value) for value in c)
+        if scale == 0.0 or len(c) == 1:
+            return []
+        c = [value / scale for value in c]
+        if len(c) == 2:
+            root = -c[0] / c[1]
+            return [min(upper, max(lower, root))] if lower - 1e-14 <= root <= upper + 1e-14 else []
+        polynomial = Polynomial(c)
+        points = [lower] + polynomial.derivative().roots(lower, upper) + [upper]
+        tolerance = 64.0 * math.ulp(1.0) * sum(abs(value) for value in c)
+        roots = [z for z in points if abs(polynomial.value(z)) <= tolerance]
+        for left, right in zip(points, points[1:]):
+            fl, fr = polynomial.value(left), polynomial.value(right)
+            # Endpoints accepted above already represent a root. Round-off at
+            # a touching root must not create extra sign-change roots nearby.
+            if abs(fl) <= tolerance or abs(fr) <= tolerance:
+                continue
+            if not ((fl < 0 < fr) or (fr < 0 < fl)):
+                continue
+            for iteration in range(60):
+                middle = (left + right) / 2.0
+                if middle == left or middle == right:
+                    break
+                fm = polynomial.value(middle)
+                if fm == 0.0:
+                    left = right = middle
+                    break
+                if (fl < 0 < fm) or (fm < 0 < fl):
+                    right = middle
+                else:
+                    left, fl = middle, fm
+            roots.append((left + right) / 2.0)
+        unique = []
+        for root in sorted(roots):
+            if not unique or root - unique[-1] > 1e-14:
+                unique.append(root)
+        return unique
 
 
 class Segment:
@@ -91,18 +202,18 @@ def load_path(filename):
         if a_x is None:
             total_length = sb
             break
-        x = Polynomial3(
+        x = Polynomial([
             sheet.cell(row, 2).value,
             sheet.cell(row, 3).value,
             sheet.cell(row, 4).value,
             sheet.cell(row, 5).value
-        )
-        y = Polynomial3(
+        ])
+        y = Polynomial([
             sheet.cell(row, 6).value,
             sheet.cell(row, 7).value,
             sheet.cell(row, 8).value,
             sheet.cell(row, 9).value
-        )
+        ])
         segments.append(Segment(sb, x, y))
         row += 1
     workbook.close()
@@ -128,158 +239,46 @@ def extract_weld_path(segments, total_length, offset=OFFSET_LENGTH):
 
 
 # ============================================================
-# Polynomial helpers
-# ============================================================
-
-def polynomial_value(poly, u):
-    return (
-        poly.a
-        + poly.b * u
-        + poly.c * u ** 2
-        + poly.d * u ** 3
-    )
-
-
-def polynomial_first_derivative(poly, u):
-    return (
-        poly.b
-        + 2.0 * poly.c * u
-        + 3.0 * poly.d * u ** 2
-    )
-
-
-def polynomial_second_derivative(poly, u):
-    return (
-        2.0 * poly.c
-        + 6.0 * poly.d * u
-    )
-
-
-def polynomial_third_derivative(poly):
-    return 6.0 * poly.d
-
-
-# ============================================================
 # Geometry helpers
 # ============================================================
 
-def calculate_alpha(segment, u):
-    dx = polynomial_first_derivative(segment.x, u)
-    dy = polynomial_first_derivative(segment.y, u)
-
-    return math.atan2(dy, dx)
-
-
-# Coefficient lists below are in ascending order: c[0] + c[1]*z + ...
-# Root finding always uses z in [0, 1], independent of segment length.
-def poly_value(coefficients, z):
-    value = 0.0
-    for coefficient in reversed(coefficients):
-        value = value * z + coefficient
-    return value
-
-
-def poly_derivative(c):
-    return [i * c[i] for i in range(1, len(c))] or [0.0]
-
-
-def poly_product(a, b):
-    result = [0.0] * (len(a) + len(b) - 1)
-    for i, x in enumerate(a):
-        for j, y in enumerate(b):
-            result[i + j] += x * y
-    return result
-
-
-def poly_subtract(a, b):
-    return [(a[i] if i < len(a) else 0.0) -
-            (b[i] if i < len(b) else 0.0)
-            for i in range(max(len(a), len(b)))]
-
-
-def polynomial_roots(c):
-    """Real roots on [0, 1], using derivative isolation and bisection.
-    Float approximation, not a symbolic root solver. Near-zero stationary
-    points are retained too, so even-multiplicity roots are not discarded.
-    No path sampling or external numerical library is used.
-    """
-    c = list(c)
-    while len(c) > 1 and c[-1] == 0.0:
-        c.pop()
-    scale = max(abs(value) for value in c)
-    if scale == 0.0 or len(c) == 1:
-        return []
-    c = [value / scale for value in c]
-    if len(c) == 2:
-        root = -c[0] / c[1]
-        return [min(1.0, max(0.0, root))] if -1e-14 <= root <= 1 + 1e-14 else []
-    points = [0.0] + polynomial_roots(poly_derivative(c)) + [1.0]
-    tolerance = 64.0 * math.ulp(1.0) * sum(abs(value) for value in c)
-    roots = [z for z in points if abs(poly_value(c, z)) <= tolerance]
-    for left, right in zip(points, points[1:]):
-        fl, fr = poly_value(c, left), poly_value(c, right)
-        if not ((fl < 0 < fr) or (fr < 0 < fl)):
-            continue
-        for iteration in range(60):
-            middle = (left + right) / 2.0
-            if middle == left or middle == right:
-                break
-            fm = poly_value(c, middle)
-            if fm == 0.0:
-                left = right = middle
-                break
-            if (fl < 0 < fm) or (fm < 0 < fl):
-                right = middle
-            else:
-                left, fl = middle, fm
-        roots.append((left + right) / 2.0)
-    unique = []
-    for root in sorted(roots):
-        if not unique or root - unique[-1] > 1e-14:
-            unique.append(root)
-    return unique
-
 
 def tangent_coefficients(segment, length):
-    x = [segment.x.b, 2 * segment.x.c * length, 3 * segment.x.d * length**2]
-    y = [segment.y.b, 2 * segment.y.c * length, 3 * segment.y.d * length**2]
-    scale = max(abs(v) for v in x + y)
+    x = segment.x.derivative().scale_argument(length)
+    y = segment.y.derivative().scale_argument(length)
+    scale = max(abs(v) for v in x.coefficients + y.coefficients)
     if scale == 0.0:
         raise ValueError("The tangent is zero; its angle is undefined.")
-    return [v / scale for v in x], [v / scale for v in y]
+    return x / scale, y / scale
 
 
 def angle_derivatives(x, y, z):
-    dx, dy = poly_derivative(x), poly_derivative(y)
-    xx, yy = poly_value(x, z), poly_value(y, z)
-    xd, yd = poly_value(dx, z), poly_value(dy, z)
+    dx, dy = x.derivative(), y.derivative()
+    xx, yy = x.value(z), y.value(z)
+    xd, yd = dx.value(z), dy.value(z)
     q = xx*xx + yy*yy
     if q <= 1e-24:
         raise ValueError("The tangent is zero or numerically singular; its angle is undefined.")
     n = xx*yd - yy*xd
-    nd = xx*poly_value(poly_derivative(dy), z) - yy*poly_value(poly_derivative(dx), z)
+    nd = xx*dy.derivative().value(z) - yy*dx.derivative().value(z)
     qd = 2*(xx*xd + yy*yd)
     return n/q, (nd*q - n*qd)/(q*q)
 
 
 def get_alpha_min_max(segment, length):
     x, y = tangent_coefficients(segment, length)
-    n = poly_subtract(poly_product(x, poly_derivative(y)),
-                      poly_product(y, poly_derivative(x)))
-    # Highest terms cancel identically: N has degree at most two.
-    n = n[:3]
-    q = poly_subtract(poly_product(x, x), [-v for v in poly_product(y, y)])
-    qd = poly_derivative(q)
-    r = poly_subtract(poly_product(poly_derivative(n), q), poly_product(n, qd))
-    h = poly_subtract(poly_product(poly_derivative(r), q),
-                      [2*v for v in poly_product(r, qd)])
+    n = x * y.derivative() - y * x.derivative()
+    q = x * x + y * y
+    qd = q.derivative()
+    r = n.derivative() * q - n * qd
+    h = r.derivative() * q - 2 * r * qd
     # Check the denominator at its extrema, not on a sampled grid.
-    for z in [0.0, 1.0] + polynomial_roots(qd):
+    for z in [0.0, 1.0] + qd.roots():
         angle_derivatives(x, y, z)
     first = [angle_derivatives(x, y, z)[0] / length
-             for z in [0.0, 1.0] + polynomial_roots(r)]
+             for z in [0.0, 1.0] + r.roots()]
     second = [angle_derivatives(x, y, z)[1] / length**2
-              for z in [0.0, 1.0] + polynomial_roots(h)]
+              for z in [0.0, 1.0] + h.roots()]
     return (min(first), max(first)), (min(second), max(second))
 
 
@@ -297,18 +296,19 @@ class TangentAngle:
     """Exact atan2 representation with continuous branches, not a cubic."""
     def __init__(self, x, y, duration, previous=None):
         self.x, self.y, self.duration = x, y, duration
-        tx = [x.b, 2*x.c*duration, 3*x.d*duration**2]
-        ty = [y.b, 2*y.c*duration, 3*y.d*duration**2]
-        boundaries = [0.0] + [z for z in polynomial_roots(ty) if 0 < z < 1] + [1.0]
+        self.dx, self.dy = x.derivative(), y.derivative()
+        tx = self.dx.scale_argument(duration)
+        ty = self.dy.scale_argument(duration)
+        boundaries = [0.0] + [z for z in ty.roots() if 0 < z < 1] + [1.0]
         self.branches = []
-        raw = math.atan2(y.b, x.b)
+        raw = math.atan2(self.dy.value(0.0), self.dx.value(0.0))
         anchor = raw if previous is None else self.near(raw, previous)
         for left, right in zip(boundaries, boundaries[1:]):
             middle = (left + right)/2
-            raw = math.atan2(poly_value(ty, middle), poly_value(tx, middle))
+            raw = math.atan2(ty.value(middle), tx.value(middle))
             anchor = self.near(raw, anchor)
             self.branches.append((right, anchor))
-            raw_end = math.atan2(poly_value(ty, right), poly_value(tx, right))
+            raw_end = math.atan2(ty.value(right), tx.value(right))
             anchor = self.near(raw_end, anchor)
 
     @staticmethod
@@ -322,71 +322,9 @@ class TangentAngle:
             if z <= end:
                 anchor = reference
                 break
-        raw = math.atan2(polynomial_first_derivative(self.y, time),
-                         polynomial_first_derivative(self.x, time))
+        raw = math.atan2(self.dy.value(time),
+                         self.dx.value(time))
         return self.near(raw, anchor)
-
-
-# ============================================================
-# Candidate helpers
-# ============================================================
-
-def add_candidate(candidates, u, segment_length):
-    if u >= 0.0 and u <= segment_length:
-        candidates.append(u)
-
-
-def get_first_derivative_candidates(poly, segment_length):
-    candidates = []
-    candidates.append(0.0)
-    candidates.append(segment_length)
-    if poly.d != 0.0:
-        u = -poly.c / (3.0 * poly.d)
-        add_candidate(candidates, u, segment_length)
-    return candidates
-
-
-def get_second_derivative_candidates(segment_length):
-    candidates = []
-    candidates.append(0.0)
-    candidates.append(segment_length)
-    return candidates
-
-
-# ============================================================
-# Extremum helpers
-# ============================================================
-
-def get_first_derivative_min_max(poly, segment_length):
-    candidates = get_first_derivative_candidates(
-        poly,
-        segment_length
-    )
-    first_value = polynomial_first_derivative(
-        poly,
-        candidates[0]
-    )
-    value_min = first_value
-    value_max = first_value
-    for i in range(1, len(candidates)):
-        value = polynomial_first_derivative(
-            poly,
-            candidates[i]
-        )
-        value_min = min(value_min, value)
-        value_max = max(value_max, value)
-    return value_min, value_max
-
-
-def get_second_derivative_min_max(poly, segment_length):
-    value_0 = polynomial_second_derivative(poly, 0.0)
-    value_1 = polynomial_second_derivative(
-        poly,
-        segment_length
-    )
-    value_min = min(value_0, value_1)
-    value_max = max(value_0, value_1)
-    return value_min, value_max
 
 
 # ============================================================
@@ -443,24 +381,19 @@ def calculate_segment_limit(segment, segment_length):
     alpha_first, alpha_second = get_alpha_min_max(segment, segment_length)
     interval = (0.0, math.inf)
     interval = intersect_intervals(interval, velocity_limit_from_derivative(
-        *get_first_derivative_min_max(segment.x, segment_length), VX_MIN, VX_MAX))
+        *segment.x.derivative().scale_argument(segment_length).min_max(0.0, 1.0), VX_MIN, VX_MAX))
     interval = intersect_intervals(interval, velocity_limit_from_derivative(
-        *get_first_derivative_min_max(segment.y, segment_length), VY_MIN, VY_MAX))
+        *segment.y.derivative().scale_argument(segment_length).min_max(0.0, 1.0), VY_MIN, VY_MAX))
     interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
-        *get_second_derivative_min_max(segment.x, segment_length), AX_MIN, AX_MAX))
+        *segment.x.derivative(2).scale_argument(segment_length).min_max(0.0, 1.0), AX_MIN, AX_MAX))
     interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
-        *get_second_derivative_min_max(segment.y, segment_length), AY_MIN, AY_MAX))
+        *segment.y.derivative(2).scale_argument(segment_length).min_max(0.0, 1.0), AY_MIN, AY_MAX))
     interval = intersect_intervals(interval, velocity_limit_from_derivative(
         *alpha_first, ALPHA_V_MIN, ALPHA_V_MAX))
     interval = intersect_intervals(interval, acceleration_limit_from_second_derivative(
         *alpha_second, ALPHA_A_MIN, ALPHA_A_MAX))
     segment.velocity_interval = interval
     return interval
-
-
-def time_polynomial(poly, velocity):
-    return Polynomial3(poly.a, poly.b * velocity,
-                       poly.c * velocity**2, poly.d * velocity**3)
 
 
 def calculate_optimized_path(segments, total_length):
@@ -481,8 +414,8 @@ def calculate_optimized_path(segments, total_length):
     for i, segment in enumerate(segments):
         end = segments[i + 1].sb if i + 1 < len(segments) else total_length
         duration = (end - segment.sb) / velocity
-        x = time_polynomial(segment.x, velocity)
-        y = time_polynomial(segment.y, velocity)
+        x = segment.x.scale_argument(velocity)
+        y = segment.y.scale_argument(velocity)
         alpha = TangentAngle(x, y, duration, alpha_start)
         timed_segments.append(TimedSegment(segment.sb / velocity, x, y, alpha,
                                           segment.velocity_interval))
@@ -506,7 +439,7 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
     for segment in result.segments:
         row = [segment.tb]
         for poly in (segment.x, segment.y):
-            row.extend([poly.a, poly.b, poly.c, poly.d])
+            row.extend(poly.coefficient(i) for i in range(4))
         row.extend([segment.alpha_start_rad, segment.alpha_start_deg,
                     segment.velocity_interval[1]])
         sheet.append(row)

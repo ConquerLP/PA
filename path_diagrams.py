@@ -4,9 +4,6 @@ import sys
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 
-from path_optimizer import polynomial_value
-
-
 PLOT_SAMPLES = 81
 
 
@@ -15,8 +12,8 @@ def _segment_values(segment, start, end):
     local_times = [duration * index / (PLOT_SAMPLES - 1)
                    for index in range(PLOT_SAMPLES)]
     times = [start + time for time in local_times]
-    x_values = [polynomial_value(segment.x, time) for time in local_times]
-    y_values = [polynomial_value(segment.y, time) for time in local_times]
+    x_values = [segment.x.value(time) for time in local_times]
+    y_values = [segment.y.value(time) for time in local_times]
     alpha_values = [math.degrees(segment.alpha.value(time))
                     for time in local_times]
     return times, x_values, y_values, alpha_values

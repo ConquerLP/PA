@@ -1,5 +1,23 @@
 # Mathematische Zusammenfassung der Zeitparametrisierung
 
+## Gemeinsame Polynomdarstellung im Code
+
+`Polynomial` in `path_optimizer.py` speichert Koeffizienten in aufsteigender
+Reihenfolge und wird fuer Bahnkoordinaten, Tangenten und die Hilfspolynome
+der Winkelberechnung verwendet. Die Klasse bietet Auswertung, Ableitungen,
+Addition, Subtraktion, Multiplikation, Skalierung, Nullstellensuche und Extrema.
+
+`p.scale_argument(k)` beschreibt `p(k*u)`, waehrend `p*k` die Funktionswerte
+multipliziert. Die Zeitumrechnung nutzt `x.scale_argument(V)`. Die normierte
+Tangente nutzt `x.derivative().scale_argument(segment_length)`; die Ableitung
+wird also vor der Variablenskalierung gebildet.
+
+`TangentAngle` bleibt eine eigene Winkelfunktion, da `atan2(y', x')` im
+Allgemeinen kein Polynom ist. Sie verwendet intern ebenfalls `Polynomial`.
+Die Excel-Schnittstelle behaelt vier Koeffizienten je Bahnkoordinate. Winkel
+am Segmentbeginn und Geschwindigkeitsgrenzen werden als gespeicherte
+Ergebniswerte ohne Excel-Formeln exportiert.
+
 ## Problemstellung
 
 Gegeben ist eine bereits geometrisch optimierte zweidimensionale Schweissbahn.
