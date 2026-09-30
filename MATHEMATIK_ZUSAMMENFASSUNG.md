@@ -32,7 +32,8 @@ und Winkelzweige; `prepare_angle` und `angle_value` verarbeiten diesen Datensatz
 
 Dies bildet feste Speicherbereiche fuer die Portierung ab. Python selbst bleibt
 wegen seiner Zahlenobjekte und Laufzeit keine allokationsfreie SPS-Implementierung.
-Excel/Qt sind Python-Adapter ausserhalb des Rechenkerns. Fehler werden weiterhin
+Excel-Import und -Export liegen in `main.py`, die Qt-Diagramme in
+`path_diagrams.py`. Der Rechenkern importiert ausschliesslich `math`. Fehler werden weiterhin
 als `ValueError` an den Programmstart gemeldet; auf SIMOTION kann diese Schnittstelle
 auf Fehlercodes abgebildet werden.
 
