@@ -3,19 +3,23 @@ import sys
 
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
+from path_optimizer import polynomial_value, angle_value
 
 PLOT_SAMPLES = 81
 
 
 def _segment_values(segment, start, end):
     duration = end - start
-    local_times = [duration * index / (PLOT_SAMPLES - 1)
-                   for index in range(PLOT_SAMPLES)]
-    times = [start + time for time in local_times]
-    x_values = [segment.x.value(time) for time in local_times]
-    y_values = [segment.y.value(time) for time in local_times]
-    alpha_values = [math.degrees(segment.alpha.value(time))
-                    for time in local_times]
+    times = [0.0] * PLOT_SAMPLES
+    x_values = [0.0] * PLOT_SAMPLES
+    y_values = [0.0] * PLOT_SAMPLES
+    alpha_values = [0.0] * PLOT_SAMPLES
+    for index in range(PLOT_SAMPLES):
+        time = duration * index / (PLOT_SAMPLES - 1)
+        times[index] = start + time
+        x_values[index] = polynomial_value(segment.x, time)
+        y_values[index] = polynomial_value(segment.y, time)
+        alpha_values[index] = math.degrees(angle_value(segment.alpha, time))
     return times, x_values, y_values, alpha_values
 
 
@@ -28,8 +32,10 @@ def _configure_plot(plot, title, left_label, bottom_label):
 
 
 def _add_crosshairs(window, plots, coordinate_label):
-    crosshairs = []
-    for plot in plots:
+    vertical_lines = [None] * len(plots)
+    horizontal_lines = [None] * len(plots)
+    for index in range(len(plots)):
+        plot = plots[index]
         vertical = pg.InfiniteLine(angle=90, movable=False,
                                    pen=pg.mkPen("#707070", width=1))
         horizontal = pg.InfiniteLine(angle=0, movable=False,
@@ -38,12 +44,17 @@ def _add_crosshairs(window, plots, coordinate_label):
         horizontal.setVisible(False)
         plot.addItem(vertical, ignoreBounds=True)
         plot.addItem(horizontal, ignoreBounds=True)
-        crosshairs.append((vertical, horizontal))
+        vertical_lines[index] = vertical
+        horizontal_lines[index] = horizontal
 
     def update_crosshairs(event):
         scene_position = event[0]
         active_plot = None
-        for plot, (vertical, horizontal) in zip(plots, crosshairs):
+        active_position = None
+        for index in range(len(plots)):
+            plot = plots[index]
+            vertical = vertical_lines[index]
+            horizontal = horizontal_lines[index]
             visible = plot.getViewBox().sceneBoundingRect().contains(scene_position)
             vertical.setVisible(visible)
             horizontal.setVisible(visible)
@@ -51,16 +62,16 @@ def _add_crosshairs(window, plots, coordinate_label):
                 position = plot.getViewBox().mapSceneToView(scene_position)
                 vertical.setPos(position.x())
                 horizontal.setPos(position.y())
-                active_plot = (plot, position)
+                active_plot = plot
+                active_position = position
 
         if active_plot is None:
             coordinate_label.setText("")
             return
 
-        plot, position = active_plot
         coordinate_label.setText(
-            f"{plot.titleLabel.text}    x: {position.x():.6g}    "
-            f"y: {position.y():.6g}"
+            f"{active_plot.titleLabel.text}    x: {active_position.x():.6g}    "
+            f"y: {active_position.y():.6g}"
         )
 
     window._mouse_proxy = pg.SignalProxy(
@@ -119,16 +130,17 @@ def create_diagrams(result, total_length, inputfile=""):
         "position": pg.mkPen("#25823b", width=2),
         "alpha": pg.mkPen("#7b3fa1", width=2),
     }
-    for index, segment in enumerate(result.segments):
+    for index in range(result.count):
+        segment = result.segments[index]
         end = (result.segments[index + 1].tb
-               if index + 1 < len(result.segments) else result.total_time)
-        times, x_values, y_values, alpha_values = _segment_values(
+               if index + 1 < result.count else result.total_time)
+        values = _segment_values(
             segment, segment.tb, end
         )
-        x_plot.plot(times, x_values, pen=pens["x"])
-        y_plot.plot(times, y_values, pen=pens["y"])
-        position_plot.plot(x_values, y_values, pen=pens["position"])
-        alpha_plot.plot(times, alpha_values, pen=pens["alpha"])
+        x_plot.plot(values[0], values[1], pen=pens["x"])
+        y_plot.plot(values[0], values[2], pen=pens["y"])
+        position_plot.plot(values[1], values[2], pen=pens["position"])
+        alpha_plot.plot(values[0], values[3], pen=pens["alpha"])
 
     for plot in (x_plot, y_plot, alpha_plot):
         plot.setXRange(0.0, result.total_time, padding=0.0)

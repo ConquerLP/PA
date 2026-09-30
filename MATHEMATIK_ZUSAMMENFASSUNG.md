@@ -1,22 +1,45 @@
 # Mathematische Zusammenfassung der Zeitparametrisierung
 
-## Gemeinsame Polynomdarstellung im Code
+## Prozedurale Umsetzung und Speicher
 
-`Polynomial` in `path_optimizer.py` speichert Koeffizienten in aufsteigender
-Reihenfolge und wird fuer Bahnkoordinaten, Tangenten und die Hilfspolynome
-der Winkelberechnung verwendet. Die Klasse bietet Auswertung, Ableitungen,
-Addition, Subtraktion, Multiplikation, Skalierung, Nullstellensuche und Extrema.
+Alle mathematischen Datenstrukturen und Funktionen liegen in `path_optimizer.py`.
+`Optimizer()` reserviert beim Programmstart die Eingabebahn, die extrahierte
+Schweissbahn, das Ergebnis und einen wiederverwendbaren `Workspace`.
 
-`p.scale_argument(k)` beschreibt `p(k*u)`, waehrend `p*k` die Funktionswerte
-multipliziert. Die Zeitumrechnung nutzt `x.scale_argument(V)`. Die normierte
-Tangente nutzt `x.derivative().scale_argument(segment_length)`; die Ableitung
-wird also vor der Variablenskalierung gebildet.
+`Polynomial` ist ein Datensatz mit festem Koeffizientenarray und belegtem Grad.
+Auswertung, Ableitung, Kombination und Multiplikation erfolgen durch normale
+Funktionen. Operationen schreiben in explizit uebergebene Ausgabedatensaetze.
+Ausser Kopieren und Skalieren erfordern sie getrennte Eingabe- und Ausgabebereiche.
+`scale_argument(source, k, result)` beschreibt `p(k*u)`;
+`scale_polynomial(source, k, result)` beschreibt `k*p(u)`.
 
-`TangentAngle` bleibt eine eigene Winkelfunktion, da `atan2(y', x')` im
-Allgemeinen kein Polynom ist. Sie verwendet intern ebenfalls `Polynomial`.
-Die Excel-Schnittstelle behaelt vier Koeffizienten je Bahnkoordinate. Winkel
-am Segmentbeginn und Geschwindigkeitsgrenzen werden als gespeicherte
-Ergebniswerte ohne Excel-Formeln exportiert.
+Kapazitaeten sind zentral definiert: `MAX_SEGMENTS = 4096` je Bahn und
+`MAX_POLYNOMIAL_DEGREE = 10`. Die Excel-Bahn bleibt kubisch; die groessere
+Polynomkapazitaet deckt ihre Winkel-Hilfspolynome ab (Zwischenprodukte bis Grad 9).
+Nullstellen- und Winkelzweigarrays besitzen ebenfalls feste Kapazitaeten.
+Ueberschreitungen werden explizit gemeldet. Andere Eingangspolynomgrade erfordern
+eine erneute Dimensionierung der Zwischenprodukte.
+
+Die Nullstellensuche bleibt rekursiv. Jede Rekursionstiefe besitzt einen eigenen,
+beim Initialisieren reservierten Frame. Dessen Ergebnis gilt bis zum naechsten
+Aufruf auf derselben Tiefe. Es werden keine Listen angehaengt oder vergroessert.
+`PathData.count`, Polynomgrad und die jeweiligen Ergebniszaehler bestimmen,
+welcher Teil eines Arrays belegt ist.
+
+Intervalle besitzen `lower`, `upper`, `valid` und `unbounded`. Bei `unbounded`
+ist `upper` kein gueltiger Grenzwert. `TangentAngle` speichert Ableitungspolynome
+und Winkelzweige; `prepare_angle` und `angle_value` verarbeiten diesen Datensatz.
+
+Dies bildet feste Speicherbereiche fuer die Portierung ab. Python selbst bleibt
+wegen seiner Zahlenobjekte und Laufzeit keine allokationsfreie SPS-Implementierung.
+Excel/Qt sind Python-Adapter ausserhalb des Rechenkerns. Fehler werden weiterhin
+als `ValueError` an den Programmstart gemeldet; auf SIMOTION kann diese Schnittstelle
+auf Fehlercodes abgebildet werden.
+
+Der Excel-Export uebernimmt gespeicherte Ergebniswerte. Pro Segment stehen der
+Startwinkel und die lokale Geschwindigkeitsobergrenze; die letzte Zeile enthaelt
+Gesamtzeit und globale Geschwindigkeit. Eine unbegrenzte lokale Geschwindigkeit
+wird mit `unbounded` gekennzeichnet.
 
 ## Problemstellung
 
