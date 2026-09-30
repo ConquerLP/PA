@@ -128,38 +128,6 @@ def extract_weld_path(segments, total_length, offset=OFFSET_LENGTH):
 
 
 # ============================================================
-# Basic math helpers
-# ============================================================
-
-def minimum(a, b):
-    if a < b:
-        return a
-    else:
-        return b
-
-
-def maximum(a, b):
-    if a > b:
-        return a
-    else:
-        return b
-
-
-def absolute(a):
-    if a < 0.0:
-        return -a
-    else:
-        return a
-
-
-def is_inside(value, lower, upper):
-    if value >= lower and value <= upper:
-        return True
-
-    return False
-
-
-# ============================================================
 # Polynomial helpers
 # ============================================================
 
@@ -405,8 +373,8 @@ def get_first_derivative_min_max(poly, segment_length):
             poly,
             candidates[i]
         )
-        value_min = minimum(value_min, value)
-        value_max = maximum(value_max, value)
+        value_min = min(value_min, value)
+        value_max = max(value_max, value)
     return value_min, value_max
 
 
@@ -416,8 +384,8 @@ def get_second_derivative_min_max(poly, segment_length):
         poly,
         segment_length
     )
-    value_min = minimum(value_0, value_1)
-    value_max = maximum(value_0, value_1)
+    value_min = min(value_0, value_1)
+    value_max = max(value_0, value_1)
     return value_min, value_max
 
 
