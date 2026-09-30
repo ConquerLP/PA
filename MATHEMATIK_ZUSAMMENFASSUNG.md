@@ -1,265 +1,456 @@
-# Mathematische Zusammenfassung der Zeitparametrisierung
+﻿# Mathematik, Algorithmen und Speicheraufbau
 
-## Prozedurale Umsetzung und Speicher
+Diese Beschreibung bezieht sich auf die aktuelle prozedurale Implementierung.
+Sie erklärt die Rechnung und die Vorbereitung auf eine Portierung nach SIMOTION.
 
-Alle mathematischen Datenstrukturen und Funktionen liegen in `path_optimizer.py`.
-`Optimizer()` reserviert beim Programmstart die Eingabebahn, die extrahierte
-Schweissbahn, das Ergebnis und einen wiederverwendbaren `Workspace`.
+## 1. Zuständigkeiten der Dateien
 
-`Polynomial` ist ein Datensatz mit festem Koeffizientenarray und belegtem Grad.
-Auswertung, Ableitung, Kombination und Multiplikation erfolgen durch normale
-Funktionen. Operationen schreiben in explizit uebergebene Ausgabedatensaetze.
-Ausser Kopieren und Skalieren erfordern sie getrennte Eingabe- und Ausgabebereiche.
-`scale_argument(source, k, result)` beschreibt `p(k*u)`;
-`scale_polynomial(source, k, result)` beschreibt `k*p(u)`.
+| Datei | Aufgabe |
+|---|---|
+| `path_optimizer.py` | Mathematische Datensätze, feste Speicherbereiche und Berechnungen; importiert ausschliesslich `math`. |
+| `main.py` | Initialisierung, Excel-Import, Aufruf des Rechenkerns und Excel-Export. |
+| `path_diagrams.py` | Darstellung der berechneten Bahn und Winkel mit Qt/pyqtgraph. |
 
-Kapazitaeten sind zentral definiert: `MAX_SEGMENTS = 4096` je Bahn und
-`MAX_POLYNOMIAL_DEGREE = 10`. Die Excel-Bahn bleibt kubisch; die groessere
-Polynomkapazitaet deckt ihre Winkel-Hilfspolynome ab (Zwischenprodukte bis Grad 9).
-Nullstellen- und Winkelzweigarrays besitzen ebenfalls feste Kapazitaeten.
-Ueberschreitungen werden explizit gemeldet. Andere Eingangspolynomgrade erfordern
-eine erneute Dimensionierung der Zwischenprodukte.
+Der Rechenkern liest und schreibt keine Dateien. Seine Funktionen bekommen
+Eingabedaten, Arbeitsbereiche und Ausgabedatensätze explizit übergeben.
 
-Die Nullstellensuche bleibt rekursiv. Jede Rekursionstiefe besitzt einen eigenen,
-beim Initialisieren reservierten Frame. Dessen Ergebnis gilt bis zum naechsten
-Aufruf auf derselben Tiefe. Es werden keine Listen angehaengt oder vergroessert.
-`PathData.count`, Polynomgrad und die jeweiligen Ergebniszaehler bestimmen,
-welcher Teil eines Arrays belegt ist.
+## 2. Ziel und Annahmen
 
-Intervalle besitzen `lower`, `upper`, `valid` und `unbounded`. Bei `unbounded`
-ist `upper` kein gueltiger Grenzwert. `TangentAngle` speichert Ableitungspolynome
-und Winkelzweige; `prepare_angle` und `angle_value` verarbeiten diesen Datensatz.
-
-Dies bildet feste Speicherbereiche fuer die Portierung ab. Python selbst bleibt
-wegen seiner Zahlenobjekte und Laufzeit keine allokationsfreie SPS-Implementierung.
-Excel-Import und -Export liegen in `main.py`, die Qt-Diagramme in
-`path_diagrams.py`. Der Rechenkern importiert ausschliesslich `math`. Fehler werden weiterhin
-als `ValueError` an den Programmstart gemeldet; auf SIMOTION kann diese Schnittstelle
-auf Fehlercodes abgebildet werden.
-
-Der Excel-Export uebernimmt gespeicherte Ergebniswerte. Pro Segment stehen der
-Startwinkel und die lokale Geschwindigkeitsobergrenze; die letzte Zeile enthaelt
-Gesamtzeit und globale Geschwindigkeit. Eine unbegrenzte lokale Geschwindigkeit
-wird mit `unbounded` gekennzeichnet.
-
-## Problemstellung
-
-Gegeben ist eine bereits geometrisch optimierte zweidimensionale Schweissbahn.
-Die Bahngeometrie selbst wird nicht mehr veraendert. Gesucht ist nur eine
-Zeitparametrisierung, also eine Abbildung von der Bogenlaenge beziehungsweise
-Segmentkoordinate auf die Zeit.
-
-Die Bahn besteht aus stueckweisen kubischen Polynomen fuer die Koordinaten
-`x` und `y`. Fuer jedes Segment ist eine kumulierte Startbogenlaenge `sb_i`
-gegeben. Lokal wird innerhalb eines Segments
+Gegeben ist eine Bahn aus kubischen Segmentpolynomen. Gesucht ist die grösste
+zulässige **konstante** Geschwindigkeit des Bahnparameters `s`:
 
 ```text
-u = s - sb_i
+V = ds/dt > 0
 ```
 
-verwendet. Damit gilt fuer ein Segment:
+Die Geometrie wird nicht optimiert. Der Code erzeugt weder ein variables
+Geschwindigkeitsprofil noch Anfahr- oder Bremsrampen. Die lokalen Segmentgrenzen
+für die Geschwindigkeit dienen dazu, eine gemeinsame Geschwindigkeit für die
+gesamte Schweissbahn zu bestimmen.
+
+`s` wird als Bogenlänge in Metern interpretiert. Sind die Eingangspolynome nur
+näherungsweise bogenlängenparametrisiert, ist `V` exakt die konstante
+Parametergeschwindigkeit; die tatsächliche geometrische Geschwindigkeit ist
+`V * sqrt(x'(s)^2 + y'(s)^2)` und daher nur näherungsweise konstant.
+Die Achs- und Winkelableitungen werden aus den tatsächlich vorliegenden
+Polynomen berechnet.
+
+Die Rechnung betrachtet glatte Abschnitte innerhalb der Segmente einschliesslich
+ihrer Randwerte. Sie prüft nicht, ob Position, Tangente und Ableitungen zwischen
+benachbarten Segmenten zusammenpassen. Physische Sprünge an Segmentübergängen
+werden durch die Zeitparametrisierung oder die Winkelzweigwahl nicht beseitigt.
+
+## 3. Koordinaten und Zeiten
+
+| Zeichen / Feld | Bedeutung |
+|---|---|
+| `s` | Kumulierte Streckenkoordinate ab Beginn der extrahierten Schweissbahn. |
+| `sb_i` | Startstrecke des Segments `i`. |
+| `u = s - sb_i` | Lokale Streckenkoordinate innerhalb des Segments. |
+| `ell` | Segmentlänge: nächster Startwert minus eigener Startwert; beim letzten Segment bis zur Gesamtlänge. |
+| `z = u / ell` | Normierte Segmentkoordinate von 0 bis 1. |
+| `t` | Zeit ab Schweissbeginn. |
+| `tb_i` | Startzeit des Segments. |
+| `tau = t - tb_i` | Lokale Zeit seit Segmentbeginn. |
+| `L`, `T` | Gesamtlänge und Gesamtzeit der Schweissbahn. |
+
+Die Eingabepolynome verwenden lokale Koordinaten:
 
 ```text
-x_i(u) = ax_i + bx_i*u + cx_i*u^2 + dx_i*u^3
-y_i(u) = ay_i + by_i*u + cy_i*u^2 + dy_i*u^3
+x_i(u) = a_x + b_x*u + c_x*u^2 + d_x*u^3
+y_i(u) = a_y + b_y*u + c_y*u^2 + d_y*u^3
 ```
 
-Ziel ist die maximal zulaessige konstante Bahngeschwindigkeit `V`, mit der die
-gesamte Bahn abgefahren werden kann, ohne Grenzwerte fuer Achsgeschwindigkeit,
-Achsbeschleunigung, Winkelgeschwindigkeit und Winkelbeschleunigung zu verletzen.
+`Polynomial.coefficients[0]` ist der konstante Term; die weiteren Einträge
+gehören zu den aufsteigenden Potenzen.
 
-## Zeitparametrisierung
+## 4. Extraktion des Schweissbereichs
 
-Es wird kein variables Geschwindigkeitsprofil gesucht. Die Optimierungsvariable
-ist ein einzelner Skalar:
+`extract_weld_path(source, result, offset)` sucht bestehende Segmentgrenzen bei
+`offset` und `source.total_length - offset`. Der Standardoffset beträgt 0,15 m
+an jedem Ende. Es werden nicht grundsätzlich genau das erste und letzte Segment
+entfernt; ein Randbereich kann mehrere Segmente enthalten.
+
+Die Grenzsuche akzeptiert eine absolute Abweichung bis `1e-9 m`. Damit scheitert
+der Vergleich nicht allein an kleinen Gleitkommaabweichungen, etwa durch die
+Subtraktion des Offsets von der Gesamtlänge. Die Toleranz betrifft die Suche,
+nicht eine zusätzliche geometrische Korrektur.
+
+Zwischen den gefundenen Grenzen werden die Segmente in `result` kopiert:
 
 ```text
-V = ds/dt = konstant
+origin = gefundene Startgrenze
+neues sb_i = ursprüngliches sb_i - origin
+neues L = gefundene Endgrenze - origin
 ```
 
-Daraus folgt:
+Die lokalen x-/y-Koeffizienten bleiben gleich. Der Code schneidet keine Segmente
+in der Mitte. Fehlende oder falsch angeordnete Grenzen führen zu einem Fehler.
+Eingabe und Ausgabe müssen unterschiedliche Datensätze sein.
+
+## 5. Gemeinsame Polynomoperationen
+
+`Polynomial` enthält Daten, keine überladenen Rechenoperatoren. Die Funktionen
+schreiben in vorbereitete Ausgabepolynome.
+
+| Funktion | Berechnung / Zweck |
+|---|---|
+| `clear_polynomial` | Setzt alle Koeffizienten auf null und den Grad auf 0. |
+| `trim_polynomial` | Reduziert den Grad, solange der höchste Koeffizient exakt null ist. Verkleinert kein Array. |
+| `copy_polynomial` | Kopiert alle Koeffizienten und den Grad. |
+| `polynomial_value` | Wertet mit dem Horner-Schema aus. |
+| `derivative_polynomial` | Bildet die Ableitung der angegebenen Ordnung. |
+| `combine_polynomials` | Bildet `first + second_factor * second`, also auch Differenzen. |
+| `multiply_polynomials` | Multipliziert zwei Polynome durch Summieren der Koeffizientenprodukte bei Index `i+j`. |
+| `scale_polynomial` | Bildet `factor * p(u)`. |
+| `scale_argument` | Bildet `p(factor*u)`, multipliziert also Koeffizient `i` mit `factor^i`. |
+| `polynomial_roots` | Sucht numerische reelle Nullstellen im angegebenen Intervall. |
+| `polynomial_min_max` | Bestimmt Rand- und stationäre Werte im normierten Intervall `[0,1]`. |
+
+Horner wertet beispielsweise `a+b*u+c*u^2+d*u^3` als
+`((d*u+c)*u+b)*u+a` aus.
+
+Ableitung, Kombination und Multiplikation verlangen getrennte Eingabe- und
+Ausgabepolynome: Das Löschen der Ausgabe würde sonst die noch benötigte Eingabe
+zerstören. Kopieren und die beiden Skalierungen erlauben denselben Datensatz
+als Quelle und Ziel. Koeffizienten oberhalb des belegten Grades bleiben bei
+Verwendung dieser Funktionen null.
+
+## 6. Normierung und Nullstellensuche
+
+Für jedes Segment gilt:
 
 ```text
-s(t) = V*t
-d^2s/dt^2 = 0
+u = ell*z
+0 <= z <= 1
+p(ell*z) = a + b*ell*z + c*ell^2*z^2 + d*ell^3*z^3
 ```
 
-Aus den urspruenglichen Segmentgrenzen `sb_i` werden dadurch Zeitgrenzen:
+Die Koeffizienten werden mit umgerechnet. Nullstellen innerhalb des Segments
+gehen durch diese Koordinatenumrechnung nicht verloren. Nullstellen ausserhalb
+des Segments werden nicht benötigt. `polynomial_roots` führt diese
+Koordinatenumrechnung nicht selbst durch; die Aufrufer verwenden
+`scale_argument`.
+
+Die Nullstellensuche arbeitet rekursiv:
+
+1. Eingabe in den eigenen `RootFrame` kopieren und exakte führende Nullen entfernen.
+2. Bei konstanten Polynomen keine isolierten Nullstellen zurückgeben. Dies gilt
+   im Code auch für das Nullpolynom, obwohl es mathematisch überall null ist.
+3. Koeffizienten durch ihren grössten Betrag teilen. Diese Werteskalierung
+   verändert die Nullstellen nicht und ist von der Koordinatennormierung zu unterscheiden.
+4. Ein lineares Polynom direkt mit `-c[0]/c[1]` lösen.
+5. Bei höherem Grad rekursiv die Nullstellen der Ableitung bestimmen.
+6. Diese Stellen und die Intervallenden bilden Teilintervalle. Zwischen
+   aufeinanderfolgenden Ableitungsnullstellen ist das Polynom monoton.
+7. Teilungspunkte mit hinreichend kleinem Funktionswert als Nullstellenkandidaten
+   übernehmen. Dadurch werden auch berührende Nullstellen ohne Vorzeichenwechsel erfasst.
+8. Bei Vorzeichenwechsel im Inneren mit höchstens 60 Bisektionsschritten die
+   Nullstelle eingrenzen. Bereits als Nullstelle akzeptierte Endpunkte werden
+   nicht erneut über einen benachbarten Vorzeichenwechsel gesucht.
+9. Kandidaten sortiert in das feste Ergebnisarray einfügen und nahezu gleiche
+   Kandidaten zusammenfassen.
+
+`add_root` verwendet `1e-14` als Abstandstoleranz. Beim linearen Fall werden
+Werte bis `1e-14` ausserhalb der Intervallgrenze auf die Grenze gesetzt.
+Die Funktionswerttoleranz nach der Koeffizientenskalierung lautet:
+
+```text
+tolerance = 64 * math.ulp(1.0) * Summe(abs(c_i))
+```
+
+Dies ist ein numerisches Verfahren, kein symbolischer oder zertifizierter
+Nullstellenlöser. Sehr nahe oder schlecht konditionierte Nullstellen können
+innerhalb der Toleranzen zusammenfallen. Im Optimierer wird die Suche auf
+`[0,1]` eingesetzt; die Funktionssignatur erlaubt auch andere endliche Grenzen.
+
+## 7. Extrema der Achsableitungen
+
+Bei konstanter Geschwindigkeit gilt innerhalb eines Segments:
+
+```text
+dx/dt   = x'(u)*V
+dy/dt   = y'(u)*V
+d2x/dt2 = x''(u)*V^2
+d2y/dt2 = y''(u)*V^2
+```
+
+`apply_axis_limit` bildet zuerst die erste oder zweite Ableitung nach `u` und
+normiert erst danach deren Argument auf `z`. Diese Reihenfolge ist wichtig:
+Gesucht ist `x'(ell*z)`, nicht die Ableitung von `x(ell*z)` nach `z`, die noch
+einen zusätzlichen Faktor `ell` hätte.
+
+`polynomial_min_max` wertet das übergebene Polynom bei 0, 1 und an den Nullstellen
+seiner Ableitung aus. Bei kubischen Bahnpolynomen sind erste Ableitungen
+quadratisch und zweite Ableitungen linear. Die gemeinsame Extremwertfunktion
+deckt beide Fälle ab.
+
+## 8. Winkelableitungen und ihre Extrema
+
+Die Bahnrichtung ist:
+
+```text
+alpha(u) = atan2(y'(u), x'(u))
+```
+
+`prepare_tangent` bildet die normierten Tangentenpolynome:
+
+```text
+X(z) = x'(ell*z) / scale
+Y(z) = y'(ell*z) / scale
+```
+
+`scale` ist der grösste absolute Koeffizient aus beiden Tangentenpolynomen.
+Beide Komponenten werden durch denselben positiven Wert geteilt. Richtung und
+Winkelableitungen bleiben dadurch unverändert; die Zahlen werden gemeinsam
+skaliert. Sind alle Koeffizienten null, ist die Richtung undefiniert.
+
+In den folgenden Formeln bedeuten Striche Ableitungen nach `z`:
+
+```text
+Q = X^2 + Y^2
+N = X*Y' - Y*X'
+R = N'*Q - N*Q'
+H = R'*Q - 2*R*Q'
+
+d(alpha)/dz   = N/Q
+d2(alpha)/dz2 = R/Q^2
+d3(alpha)/dz3 = H/Q^3
+```
+
+Daraus folgen die räumlichen Ableitungen:
+
+```text
+alpha'(u)  = (N/Q) / ell
+alpha''(u) = (R/Q^2) / ell^2
+```
+
+`get_alpha_min_max` verwendet folgende Kandidaten:
+
+| Gesuchte Grösse | Auswertungsstellen |
+|---|---|
+| Kleinster Tangentenbetrag / Prüfung auf Singularität | 0, 1 und Nullstellen von `Q'`. |
+| Minimum und Maximum von `alpha'(u)` | 0, 1 und Nullstellen von `R`. |
+| Minimum und Maximum von `alpha''(u)` | 0, 1 und Nullstellen von `H`. |
+
+`angle_derivatives` berechnet die Winkelableitungen an einer konkreten Stelle
+über ausgewertete Tangenten und deren Ableitungen. Bei `Q <= 1e-24` nach der
+gemeinsamen Skalierung wird die Tangente als null oder numerisch singulär abgelehnt.
+
+Der Nenner wird nicht mit 1 gleichgesetzt. Die Winkelberechnung funktioniert
+somit auch für nur näherungsweise bogenlängenparametrisierte Polynome.
+Die Extremwertsuche verwendet keine feste Abtastung der Bahn. Die Abtastung
+in `path_diagrams.py` dient ausschliesslich der Darstellung.
+
+## 9. Aus Grenzwerten werden Geschwindigkeitsintervalle
+
+Die globalen Grenzwerte werden direkt verwendet. Winkelgrenzen werden bereits
+bei ihrer Definition mit `math.radians` in rad/s beziehungsweise rad/s² umgerechnet.
+
+```text
+VX_MIN <= x'(u)*V       <= VX_MAX
+VY_MIN <= y'(u)*V       <= VY_MAX
+AX_MIN <= x''(u)*V^2    <= AX_MAX
+AY_MIN <= y''(u)*V^2    <= AY_MAX
+ALPHA_V_MIN <= alpha'(u)*V    <= ALPHA_V_MAX
+ALPHA_A_MIN <= alpha''(u)*V^2 <= ALPHA_A_MAX
+```
+
+Für jeden Extremwert `d` löst `velocity_limit_from_derivative` die Ungleichung
+`lower <= d*V <= upper` mit `V >= 0`:
+
+| Fall | Zulässiger Bereich vor Schnitt mit `V >= 0` |
+|---|---|
+| `d > 0` | `[lower/d, upper/d]` |
+| `d < 0` | `[upper/d, lower/d]` |
+| `d = 0` | Keine Einschränkung, wenn 0 zwischen den Grenzen liegt; sonst ungültig. |
+
+Für ein festes nichtnegatives `V` reichen Minimum und Maximum der Ableitung aus.
+Die Grenzen müssen nicht symmetrisch sein. Exakt null wird bewusst von sehr
+kleinen, aber möglicherweise begrenzenden Ableitungen unterschieden.
+
+Für Beschleunigungen wird dieselbe Rechnung zunächst mit `w = V²` durchgeführt.
+`acceleration_limit_from_second_derivative` zieht danach die Quadratwurzel aus
+den nichtnegativen Intervallgrenzen.
+
+`intersect_intervals` verändert das erste Intervall direkt:
+Die untere Grenze wird maximiert, die endliche obere Grenze minimiert.
+Bei `lower > upper` ist der Schnitt ungültig. Leere Intervalle werden nicht
+durch eine Toleranz verbreitert.
+
+`calculate_segment_limit` schneidet die sechs Bedingungen eines Segments.
+`calculate_optimized_path` schneidet danach alle Segmentintervalle. Die globale
+obere Grenze wird als `result.velocity` gewählt.
+
+Ein leerer Schnitt oder eine obere Grenze kleiner/gleich null bedeutet, dass
+keine positive gemeinsame Geschwindigkeit existiert. Ein nach oben unbegrenzter
+Schnitt bedeutet dagegen, dass kein endliches Maximum festgelegt ist; positive
+Geschwindigkeiten können durchaus zulässig sein. Auch diesen Fall lehnt der
+Optimierer ab, weil er ein endliches Maximum liefern soll.
+
+## 10. Zeitpolynome und kontinuierlicher Winkel
+
+Nach Bestimmung der globalen Geschwindigkeit:
 
 ```text
 tb_i = sb_i / V
-T    = L / V
+T = L / V
+duration_i = ell_i / V
+u = V*tau
 ```
 
-Ein geometrisches Polynom wird mit der lokalen Zeit
-
-```text
-tau = t - tb_i
-```
-
-zu einem zeitabhaengigen Polynom:
-
-```text
-p_i(t) = A + B*tau + C*tau^2 + D*tau^3
-```
-
-mit:
+`scale_argument` erzeugt die Zeitpolynome:
 
 ```text
 A = a
 B = b*V
 C = c*V^2
 D = d*V^3
+x_i(tau) = A_x + B_x*tau + C_x*tau^2 + D_x*tau^3
 ```
 
-## Ableitungen von x und y
-
-Fuer ein kubisches Polynom
+`prepare_angle` speichert im `TangentAngle`-Datensatz die zeitlichen
+Ableitungspolynome, die Segmentdauer und Winkelzweige. Die inneren Nullstellen
+der y-Tangente teilen das normierte Zeitintervall. Für die Teilintervalle werden
+Referenzwinkel gespeichert und am vorherigen Winkel ausgerichtet.
 
 ```text
-p(u) = a + b*u + c*u^2 + d*u^3
+near_angle(angle, reference)
+    = angle + 2*pi*round((reference-angle)/(2*pi))
 ```
 
-gelten:
+`angle_value(angle, time)` erwartet lokale Segmentzeit, bestimmt den passenden
+Referenzwinkel und wertet `atan2(dy/dtau, dx/dtau)` aus. Anschliessend wird ein
+Vielfaches von 2*pi ergänzt. So wird beispielsweise aus dem Darstellungswechsel
+`179° -> -179°` der Verlauf `179° -> 181°`.
+
+Der Endwinkel des vorherigen Segments wird als Bezug für das nächste verwendet.
+Das entfernt nur Sprünge durch die Winkelrepräsentation, keine echten Knicke.
+Alpha ist im Allgemeinen kein Polynom; deshalb bleibt `TangentAngle` ein eigener
+Datensatz. Der Winkel wird direkt aus der angenäherten Bahn bestimmt, nicht aus
+einer genaueren externen Geometrie.
+
+Bereits während der Ergebnisberechnung werden `alpha_start_rad` und
+`alpha_start_deg` gespeichert. Sie gehören zu `tau = 0`, also zur ausgegebenen
+Startzeit `tb`.
+
+## 11. Datenstrukturen und Gründe für ihre Aufteilung
+
+| Datensatz | Inhalt und Entscheidung |
+|---|---|
+| `Polynomial` | Festes Koeffizientenarray plus Grad. Eine Darstellung für Bahn, Tangente und alle Hilfspolynome verhindert parallele Rechenwege. |
+| `Interval` | `lower`, `upper`, `valid`, `unbounded`. Leere und unbegrenzte Mengen brauchen weder `None` noch eine künstlich grosse Ersatzgeschwindigkeit. |
+| `Extrema` | `minimum`, `maximum`. Explizites Ergebnis statt Tupel und Entpackung. |
+| `TangentAngle` | Zwei Ableitungspolynome, Dauer, feste Arrays `ends`/`anchors` und `count`. Speichert die spätere Winkelauswertung. |
+| `Segment` | Strecke, Zeit, x/y, Winkel und lokales Geschwindigkeitsintervall. Derselbe Typ wird für Eingabe und Ergebnis verwendet. |
+| `PathData` | Festes Segmentarray, `count`, Gesamtlänge/-zeit, Geschwindigkeit und globales Intervall. |
+| `RootFrame` | Eigenes Polynom, Ableitung, Teilungspunkte und Nullstellen je Rekursionstiefe. |
+| `Workspace` | Wiederverwendbare Hilfspolynome, Extrema, Kandidatenintervall, Winkelgrenzen und RootFrames. |
+| `Optimizer` | Besitzt Eingabe, Schweissbahn, Ergebnis und Workspace; legt sie einmal beim Start an. |
+
+Bei `Interval.valid == False` dürfen seine Grenzen nicht als Lösung verwendet
+werden. Bei `unbounded == True` ist `upper` kein gültiger endlicher Grenzwert;
+der Initialwert 0 bedeutet dann nicht, dass nur Stillstand möglich ist.
+
+Drei getrennte Bahnspeicher erhalten die Eingabe und verhindern, dass die
+Ergebnisberechnung noch benötigte Quelldaten überschreibt. Der gemeinsame
+Segmenttyp vereinfacht die Schnittstellen, reserviert aber auch in der Eingabe
+Winkel- und Zeitfelder, die dort nicht gebraucht werden. Das ist eine bewusste
+Einfachheits-/Speicherabwägung der aktuellen Implementierung.
+
+## 12. Feste Speichergrenzen und Lebensdauer
+
+| Konstante / Bereich | Aktuelle Kapazität |
+|---|---:|
+| `MAX_SEGMENTS` | 4096 pro Bahn |
+| Drei `PathData`-Instanzen | Insgesamt 12288 vorinitialisierte Segmentdatensätze |
+| `MAX_POLYNOMIAL_DEGREE` | 10 |
+| `MAX_COEFFICIENTS` | 11 pro Polynom |
+| `MAX_ROOTS` | 22 pro RootFrame |
+| `RootFrame.points` | 24 Einträge |
+| `MAX_BRANCHES` | 23 Endwerte und 23 Referenzwinkel pro TangentAngle |
+| `Workspace.boundaries` | 24 Einträge |
+| `Workspace.frames` | 11 Rekursionsframes |
+
+4096 ist eine konfigurierbare Speichergrenze, kein mathematisch hergeleiteter
+Bedarf. Auf dem Zielgerät muss sie zur maximalen Eingabe und zum Speicherbudget
+passen. Die Arrays werden vollständig beim Initialisieren angelegt; `count`
+beziehungsweise `degree` begrenzen den tatsächlich verwendeten Bereich.
+
+Kubische x-/y-Polynome ergeben quadratische Tangenten. Ohne Ausnutzung
+algebraischer Kürzungen ergeben sich folgende Gradobergrenzen:
 
 ```text
-p'(u)  = b + 2*c*u + 3*d*u^2
-p''(u) = 2*c + 6*d*u
+X, Y: 2
+N:    3
+Q:    4
+R:    6
+H:    9
 ```
 
-Da `V` konstant ist, ergeben sich die zeitlichen Groessen durch die
-Kettenregel:
+In exakter Rechnung hebt sich der höchste Term von `N` auf, sodass manche
+Folgegrade kleiner sind. Die Speicherplanung verlässt sich nicht darauf.
+Grad 10 bietet für die aktuellen Zwischenprodukte Reserve. Er bedeutet nicht,
+dass beliebige Bahnpolynome bis Grad 10 durch den gesamten Optimierer passen:
+Deren Produkte würden grössere Arbeitsbereiche benötigen.
+
+Ein nicht identisch verschwindendes Polynom vom Grad 10 hat höchstens zehn
+verschiedene reelle Nullstellen. 22 Einträge bieten zusätzliche Reserve für die
+numerische Kandidatenbehandlung. Sie sind keine Garantie für jede denkbare
+schlecht konditionierte Eingabe. Ein voller Nullstellenbereich wird mit einem
+Fehler gemeldet; es wird nichts stillschweigend abgeschnitten.
+
+Jede Rekursionstiefe hat einen eigenen Frame, weil der Elternaufruf seine Daten
+noch braucht, während die Ableitung bearbeitet wird. Die Rekursion bleibt also
+erhalten, ohne bei jedem Aufruf neue Polynom- oder Listenobjekte anzulegen.
+Der abnehmende Polynomgrad begrenzt die Tiefe.
+
+Ergebnisse einer Nullstellensuche liegen in `work.frames[depth]` und werden
+beim nächsten Aufruf auf derselben Tiefe überschrieben. Aufrufer verarbeiten
+sie vorher oder kopieren benötigte Werte in einen anderen vorhandenen Bereich.
+Dasselbe Prinzip gilt für `work.a` bis `work.d`, `work.extrema` und
+`work.candidate`: Es sind vorübergehende Ergebnisse, keine dauerhafte Historie.
+Ein Workspace ist für eine laufende Berechnung vorgesehen; gleichzeitig
+laufende Optimierungen benötigen getrennte Instanzen.
+
+Die Rechenfunktionen vergrössern keine Arrays und erzeugen keine neuen
+Polynom-/Segmentdatensätze. Python selbst ist trotzdem keine allokationsfreie
+SPS-Laufzeit: Zahlenobjekte, Schleifen und Funktionsaufrufe werden weiterhin von
+Python verwaltet. Für SIMOTION sind feste Datensätze/Arrays und ausreichender
+Aufrufstack die entsprechende Umsetzung. Die aktuellen Python-Fehler werden
+mit `ValueError` gemeldet; Fehlercodes sind noch nicht implementiert.
+
+## 13. Ablauf und Excel-Ergebnis
+
+`main()` führt die Schritte in dieser Reihenfolge aus:
 
 ```text
-dx/dt   = x'(s)*V
-dy/dt   = y'(s)*V
-d2x/dt2 = x''(s)*V^2
-d2y/dt2 = y''(s)*V^2
+Optimizer()                         -> Speicher initialisieren
+load_path(...)                      -> input_path befüllen
+extract_weld_path(...)              -> weld_path befüllen
+calculate_optimized_path(...)       -> result befüllen
+export_optimized_path(...)          -> gespeicherte Ergebnisse schreiben
+show_diagrams(...)                  -> Ergebnisfunktionen darstellen
 ```
 
-Die Geschwindigkeitsfunktionen `x'(s)` und `y'(s)` sind quadratisch. Ihre
-Extrema liegen deshalb an den Segmentgrenzen oder an der analytischen inneren
-Extremstelle. Die Beschleunigungsfunktionen `x''(s)` und `y''(s)` sind linear;
-ihre Extrema liegen an den Segmentgrenzen.
+`load_path` liest die vier Koeffizienten je Achse. Die abschliessende Excel-Zeile
+mit der Gesamtlänge wird nicht als Segment gespeichert. Die Berechnung erzeugt
+im ersten Durchlauf die Segmentintervalle und das globale Intervall. Erst danach
+werden im zweiten Durchlauf die Zeitpolynome und Winkelinformationen erstellt.
 
-## Behandlung des Tangentenwinkels alpha
+Der Export in `main.py` rechnet keine Winkel oder Geschwindigkeiten neu aus
+und schreibt keine Excel-Formeln:
 
-Der theoretische Aufgabentext beschreibt zunaechst die vereinfachte
-Bogenlaengenvariante:
+| Spalten | Segmentzeile | Letzte Zeile |
+|---|---|---|
+| A | `tb` | Gesamtzeit `T` |
+| B–E | Vier x-Zeitkoeffizienten | Leer |
+| F–I | Vier y-Zeitkoeffizienten | Leer |
+| J–K | Gespeicherter Startwinkel in rad und Grad | Leer |
+| L | Lokale zulässige Geschwindigkeitsobergrenze | Globale verwendete Geschwindigkeit `V` |
 
-```text
-alpha(s) = atan2(y'(s), x'(s))
-```
-
-Falls exakt gilt
-
-```text
-x'(s)^2 + y'(s)^2 = 1
-```
-
-kann die Winkelaenderung als Polynom geschrieben werden:
-
-```text
-alpha'(s) = x'(s)*y''(s) - y'(s)*x''(s)
-```
-
-Der Code verwendet hier bewusst die allgemeinere Berechnung. Das ist die grosse
-Abweichung gegenueber der vereinfachten Herleitung und ist so korrekt. Alpha
-wird nicht als integriertes kubisches Polynom aus der idealen
-Bogenlaengenannahme berechnet, sondern direkt aus der tatsaechlichen Tangente:
-
-```text
-alpha = atan2(y', x')
-```
-
-Fuer die Ableitungen wird entsprechend die allgemeine Form beruecksichtigt:
-
-```text
-alpha'(s) = (x'(s)*y''(s) - y'(s)*x''(s))
-            / (x'(s)^2 + y'(s)^2)
-```
-
-Damit bleibt die Berechnung auch dann gueltig, wenn die Eingangspolynome nur
-naeherungsweise bogenlaengenparametrisiert sind. Im Code wird die Tangente pro
-Segment skaliert und ueber eine normierte Variable `z in [0, 1]` betrachtet.
-Die Extremstellen der Winkelgeschwindigkeit und Winkelbeschleunigung werden
-ueber Polynome fuer Zaehler, Nenner und deren Ableitungen bestimmt, ohne die
-Bahn einfach punktweise zu samplen.
-
-Fuer den ausgegebenen Winkelverlauf nutzt die Klasse `TangentAngle` eine exakte
-`atan2`-Darstellung mit kontinuierlicher Zweigwahl. Dadurch entstehen keine
-kuenstlichen Spruenge bei `+pi` beziehungsweise `-pi`.
-
-## Nebenbedingungen
-
-Fuer alle Punkte der Bahn muessen die Grenzwerte eingehalten werden:
-
-```text
-VX_MIN <= x'(s)*V       <= VX_MAX
-VY_MIN <= y'(s)*V       <= VY_MAX
-AX_MIN <= x''(s)*V^2    <= AX_MAX
-AY_MIN <= y''(s)*V^2    <= AY_MAX
-
-ALPHA_V_MIN <= alpha'(s)*V    <= ALPHA_V_MAX
-ALPHA_A_MIN <= alpha''(s)*V^2 <= ALPHA_A_MAX
-```
-
-Die Grenzen werden nicht als symmetrisch angenommen. Deshalb liefert jede
-Bedingung allgemein ein zulaessiges Intervall fuer `V`, nicht nur eine obere
-Schranke. Beim Teilen durch negative Ableitungswerte muss sich die Richtung der
-Ungleichung umkehren.
-
-Fuer Beschleunigungsgrenzen wird sinngemaess zuerst mit
-
-```text
-q = V^2
-```
-
-gerechnet. Das zulaessige Intervall fuer `q` wird danach mit der Wurzel wieder
-in ein Intervall fuer `V` ueberfuehrt.
-
-## Loesungsweg im Code
-
-Der Algorithmus arbeitet segmentweise:
-
-1. Die Eingabedaten werden aus Excel gelesen.
-2. Der eigentliche Schweissbereich wird durch den Offset am Anfang und Ende
-   extrahiert.
-3. Fuer jedes Segment werden die relevanten Minimal- und Maximalwerte von
-   `x'`, `y'`, `x''`, `y''`, `alpha'` und `alpha''` bestimmt.
-4. Jede Grenzwertbedingung wird in ein zulaessiges Geschwindigkeitsintervall
-   umgerechnet.
-5. Alle Intervalle eines Segments werden geschnitten.
-6. Die Segmentintervalle werden zu einem globalen Intervall geschnitten.
-7. Die maximale konstante Bahngeschwindigkeit ist die obere Grenze dieses
-   globalen Intervalls.
-8. Mit dieser Geschwindigkeit werden die `x(t)`- und `y(t)`-Polynome erzeugt.
-9. Alpha wird als kontinuierliche `atan2`-Funktion der zeitlichen Tangente
-   dargestellt und fuer Excel/Diagramme ausgewertet.
-
-Falls die globale Schnittmenge leer ist oder keine positive endliche obere
-Grenze besitzt, existiert keine zulaessige konstante Bahngeschwindigkeit.
-
-## Ergebnis
-
-Das Programm erzeugt aus der geometrischen Beschreibung der Bahn:
-
-```text
-{ sb_i, x_i(s), y_i(s) }
-```
-
-eine zeitparametrisierte Beschreibung:
-
-```text
-{ tb_i, x_i(t), y_i(t), alpha_i(t) }
-```
-
-und liefert zusaetzlich:
-
-```text
-V_opt = maximal zulaessige konstante Bahngeschwindigkeit
-T     = Gesamtzeit
-```
-
-Die Bahngeometrie bleibt unveraendert. Optimiert wird ausschliesslich die eine
-konstante Bahngeschwindigkeit fuer die gesamte Schweissbahn.
+Eine unbegrenzte lokale Obergrenze wird als `unbounded` ausgegeben.
+Die lokale Obergrenze ist nicht die tatsächlich verwendete Geschwindigkeit
+in diesem Segment: Alle Zeitpolynome verwenden dasselbe globale `V`.
+Eine zusätzliche veränderbare Spalte `t` ist nicht nötig, weil jede exportierte
+Winkelzahl bereits dem Segmentbeginn `tb` zugeordnet ist.
