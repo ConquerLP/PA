@@ -454,3 +454,433 @@ Die lokale Obergrenze ist nicht die tatsächlich verwendete Geschwindigkeit
 in diesem Segment: Alle Zeitpolynome verwenden dasselbe globale `V`.
 Eine zusätzliche veränderbare Spalte `t` ist nicht nötig, weil jede exportierte
 Winkelzahl bereits dem Segmentbeginn `tb` zugeordnet ist.
+
+## 14. Analytische Herleitung des Gesamtverfahrens
+
+Dieser Abschnitt beschreibt die Mathematik unabhängig von Datensätzen,
+Programmiersprache und einzelnen Funktionsaufrufen. Ableitungen und Produkte
+sind hier mathematische Operationen, die jeweils ausdrücklich hergeleitet werden.
+
+### 14.1 Der Algorithmus in Prosa
+
+Ausgangspunkt ist eine bereits festgelegte Bahn aus aufeinanderfolgenden
+Polynomsegmenten. Zunächst wird der eigentliche Schweissbereich ausgewählt.
+Die Randbereiche werden entfernt und der Streckennullpunkt an den Beginn der
+Schweissbahn gelegt. Weil die Schnittstellen auf vorhandenen Segmentgrenzen
+liegen, müssen die lokalen Bahnpolynome dabei nicht verändert werden.
+
+Anschliessend wird untersucht, welche konstante Geschwindigkeit auf jedem
+Segment zulässig ist. Dafür werden die räumlichen Ableitungen der beiden
+Koordinaten und des Tangentenwinkels benötigt. Ihre kleinsten und grössten
+Werte bestimmen, wie stark sich eine gewählte Bahngeschwindigkeit auf die
+Achsbewegung und die Drehbewegung auswirkt. Die geometrischen Ableitungen
+werden zunächst unabhängig von der noch unbekannten Geschwindigkeit berechnet.
+
+Die Extremwerte werden an den Segmentenden und an inneren stationären Stellen
+gesucht. Für die Koordinaten entstehen gewöhnliche Polynomgleichungen. Bei den
+Winkelableitungen entstehen Quotienten aus Polynomen. Solange die Tangente
+nicht verschwindet, sind deren Nenner positiv; deshalb lassen sich die
+stationären Stellen über die Nullstellen der jeweiligen Zähler bestimmen.
+Vorher wird geprüft, ob die Tangente auf dem gesamten Segment ausreichend
+von null verschieden ist, damit ihre Richtung überhaupt definiert ist.
+
+Die dafür benötigten Polynomnullstellen werden durch die Ableitungen eingegrenzt.
+Die Nullstellen der Ableitung unterteilen ein Polynom in monotone Abschnitte.
+Ein Vorzeichenwechsel innerhalb eines solchen Abschnitts kennzeichnet eine
+Nullstelle, die durch wiederholte Halbierung eingegrenzt wird. Zusätzlich werden
+die Teilungspunkte selbst untersucht, um Nullstellen zu erfassen, an denen das
+Polynom die Nulllinie nur berührt. Die Suche wird auf die Ableitung rekursiv
+angewendet, bis eine lineare Gleichung direkt gelöst werden kann.
+
+Aus jedem Paar von Ableitungsextrema und den zugehörigen Maschinenlimits folgt
+ein zulässiges Geschwindigkeitsintervall. Die Intervalle aller Bedingungen eines
+Segments werden geschnitten. Danach werden die zulässigen Bereiche sämtlicher
+Segmente geschnitten, weil dieselbe konstante Geschwindigkeit überall gelten
+soll. Ist dieser gemeinsame Bereich nicht leer und besitzt er eine positive,
+endliche obere Grenze, wird diese als optimale Geschwindigkeit gewählt.
+
+Erst danach wird die geometrische Bahn in eine zeitabhängige Bahn umgewandelt.
+Die Segmentstartzeiten ergeben sich aus Strecke durch Geschwindigkeit. In die
+geometrischen Polynome wird die während der lokalen Segmentzeit zurückgelegte
+Strecke eingesetzt. Der Tangentenwinkel wird aus den zeitlichen Ableitungen
+bestimmt und mit einer passenden Anzahl voller Umdrehungen ergänzt, damit die
+Darstellung beim Überschreiten von 180 Grad nicht künstlich springt. Das
+Ergebnis beschreibt dieselbe Geometrie mit einer gemeinsamen Zeitparametrisierung.
+
+### 14.2 Geometrisches Modell und Optimierungsvariable
+
+Für Segment \(i\) sei \(s_i\) seine kumulierte Startstrecke und
+\(\ell_i>0\) seine Länge. Mit der lokalen Koordinate
+
+\[
+u=s-s_i,\qquad 0\leq u\leq\ell_i
+\]
+
+lautet die Bahn
+
+\[
+\mathbf r_i(u)=
+\begin{pmatrix}x_i(u)\\y_i(u)\end{pmatrix},
+\qquad
+x_i(u)=a_{x,i}+b_{x,i}u+c_{x,i}u^2+d_{x,i}u^3,
+\]
+
+\[
+y_i(u)=a_{y,i}+b_{y,i}u+c_{y,i}u^2+d_{y,i}u^3.
+\]
+
+Gesucht wird ein einzelner Skalar \(V\), der
+
+\[
+\max V\qquad\text{unter}\qquad V>0
+\]
+
+und sämtliche Bewegungsgrenzen erfüllt. Da die Gesamtlänge \(L\) feststeht,
+ist dies gleichbedeutend mit der Minimierung von \(T=L/V\).
+Diese Aussage gilt innerhalb der vorgegebenen Klasse konstanter Geschwindigkeiten;
+ein variables Geschwindigkeitsprofil könnte eine andere Gesamtzeit erreichen.
+
+Im Folgenden bezeichnen Striche zunächst Ableitungen nach \(u\). Weil
+\(u=s-s_i\), stimmen diese innerhalb eines Segments mit Ableitungen nach \(s\)
+überein. Ist \(s\) exakt die Bogenlänge, gilt \(\|\mathbf r_i'(u)\|=1\).
+Andernfalls ist \(V\) die Geschwindigkeit des Parameters und die tatsächliche
+Betragsgeschwindigkeit beträgt \(V\|\mathbf r_i'(u)\|\).
+
+### 14.3 Herleitung der zeitlichen Ableitungen
+
+Aus der konstanten Parametergeschwindigkeit folgt
+
+\[
+\frac{ds}{dt}=V,\qquad s(0)=0
+\quad\Longrightarrow\quad s(t)=Vt.
+\]
+
+Damit ist \(du/dt=V\) und \(d^2u/dt^2=0\). Die Kettenregel liefert
+
+\[
+\dot x=x'(u)V,
+\qquad
+\ddot x=x''(u)V^2+x'(u)\frac{dV}{dt}=x''(u)V^2.
+\]
+
+Entsprechend gilt
+
+\[
+\dot y=y'(u)V,\qquad \ddot y=y''(u)V^2.
+\]
+
+Für die kubischen Polynome erhält man durch gewöhnliches Ableiten
+
+\[
+x'(u)=b_x+2c_xu+3d_xu^2,
+\qquad x''(u)=2c_x+6d_xu,
+\]
+
+und dieselben Formen für \(y\). Die erste Ableitung ist also quadratisch,
+die zweite linear. Der Zusammenhang mit \(V\) ist bei Geschwindigkeiten
+linear und bei Beschleunigungen quadratisch. Genau deshalb werden später
+Geschwindigkeits- und Beschleunigungsgrenzen unterschiedlich umgerechnet.
+
+### 14.4 Herleitung der Winkelableitungen
+
+Setze für die Tangentenkomponenten
+
+\[
+f(u)=x'(u),\qquad g(u)=y'(u),
+\qquad Q(u)=f(u)^2+g(u)^2>0.
+\]
+
+Die Tangente lässt sich lokal als
+
+\[
+f=\rho\cos\alpha,\qquad g=\rho\sin\alpha,
+\qquad \rho=\sqrt Q
+\]
+
+darstellen. Ableiten ergibt
+
+\[
+f'=\rho'\cos\alpha-\rho\sin\alpha\,\alpha',
+\qquad
+g'=\rho'\sin\alpha+\rho\cos\alpha\,\alpha'.
+\]
+
+Bildet man \(fg'-gf'\), heben sich die Terme mit \(\rho'\) auf:
+
+\[
+fg'-gf'
+=\rho^2(\cos^2\alpha+\sin^2\alpha)\alpha'
+=Q\alpha'.
+\]
+
+Mit
+
+\[
+N=fg'-gf'
+\]
+
+folgt daher
+
+\[
+\boxed{\alpha'=\frac NQ
+=\frac{x'y''-y'x''}{x'^2+y'^2}}.
+\]
+
+Die bekannte vereinfachte Form \(\alpha'=x'y''-y'x''\) gilt nur, wenn
+\(Q=1\) ist, also eine exakte Bogenlängenparametrisierung vorliegt.
+Die Quotientenform benötigt diese Annahme nicht.
+
+Für die zweite Winkelableitung wird die Quotientenregel angewendet:
+
+\[
+\alpha''=\left(\frac NQ\right)'
+=\frac{N'Q-NQ'}{Q^2}.
+\]
+
+Dabei ist durch die Produktregel
+
+\[
+N'=f'g'+fg''-g'f'-gf''=fg''-gf'',
+\qquad Q'=2(ff'+gg').
+\]
+
+Definiert man
+
+\[
+R=N'Q-NQ',
+\]
+
+so erhält man die kompakte Darstellung
+
+\[
+\boxed{\alpha''=\frac R{Q^2}}.
+\]
+
+Für die Suche nach Extremstellen von \(\alpha''\) braucht man nochmals
+eine Ableitung. Mit Produkt- beziehungsweise Quotientenregel ergibt sich
+
+\[
+\alpha'''=(RQ^{-2})'
+=R'Q^{-2}-2RQ^{-3}Q'
+=\frac{R'Q-2RQ'}{Q^3}.
+\]
+
+Daher wird
+
+\[
+\boxed{H=R'Q-2RQ',\qquad \alpha'''=\frac H{Q^3}}
+\]
+
+definiert. Der Faktor 2 entsteht durch das Ableiten von \(Q^{-2}\).
+Die Striche in dieser Formel sind echte Ableitungen: Zuerst werden \(R'\)
+und \(Q'\) gebildet, danach die Produkte und zuletzt deren Differenz.
+
+Da auch der Winkel eine Funktion der Streckenkoordinate ist, folgt zeitlich
+wiederum aus der Kettenregel
+
+\[
+\dot\alpha=\alpha'(u)V,
+\qquad \ddot\alpha=\alpha''(u)V^2.
+\]
+
+### 14.5 Warum Nullstellen die benötigten Extremwerte liefern
+
+Eine stetig differenzierbare Funktion auf einem abgeschlossenen Intervall
+nimmt ihre grössten und kleinsten Werte an den Endpunkten oder an inneren
+Stellen mit verschwindender Ableitung an. Für ein Polynom \(p\) genügt daher
+die Kandidatenmenge
+
+\[
+\mathcal C_p=\{0,\ell\}\cup
+\{u\in(0,\ell):p'(u)=0\}.
+\]
+
+Bei \(p=x'\) werden also die Nullstellen von \(x''\) gesucht. Ist
+\(d_x\neq0\), lautet der einzige mögliche innere Kandidat
+
+\[
+u_*=-\frac{c_x}{3d_x},
+\]
+
+sofern er im Segment liegt. Bei \(p=x''\) reicht wegen seiner Linearität
+die Auswertung an den Endpunkten. Das gilt entsprechend für \(y\).
+
+Für die Winkelableitungen darf man wegen \(Q>0\) ihre Nenner bei der
+Nullstellensuche ausser Betracht lassen:
+
+\[
+\alpha''=0\iff R=0,
+\qquad
+\alpha'''=0\iff H=0.
+\]
+
+Somit werden die Extrema von \(\alpha'\) an den Endpunkten und den inneren
+Nullstellen von \(R\) gesucht. Die Extrema von \(\alpha''\) liegen unter
+den Endpunkten und den inneren Nullstellen von \(H\).
+
+Die Voraussetzung \(Q>0\) muss separat geprüft werden. Da \(Q\) selbst
+ein Polynom ist, liegen auch seine Minima unter den Endpunkten und den
+Nullstellen von \(Q'\). Verschwindet \(Q\), ist die Tangente null und der
+Winkel nicht definiert. Numerisch wird bereits ein ausreichend kleiner
+Tangentenbetrag als singulär behandelt.
+
+### 14.6 Normierte Koordinate und gemeinsame Tangentenskalierung
+
+Mit \(z=u/\ell\) wird jedes Segment auf \([0,1]\) abgebildet. Für
+\(\widetilde p(z)=p(\ell z)\) ist diese Abbildung bei \(\ell>0\)
+umkehrbar. Eine Nullstelle \(u_*\) im Segment entspricht eindeutig der
+Nullstelle \(z_*=u_*/\ell\). Es gehen durch die Normierung keine inneren
+Lösungen verloren.
+
+Die Ableitungsoperatoren hängen wie folgt zusammen:
+
+\[
+\frac d{du}=\frac1\ell\frac d{dz},
+\qquad
+\frac{d^2}{du^2}=\frac1{\ell^2}\frac{d^2}{dz^2}.
+\]
+
+Man kann deshalb die Herleitung aus Abschnitt 14.4 ebenso für
+\(F(z)=f(\ell z)\) und \(G(z)=g(\ell z)\) durchführen. Dann bedeuten
+alle Striche in \(N,Q,R,H\) Ableitungen nach \(z\), und abschliessend gilt
+
+\[
+\alpha_u=\frac1\ell\frac NQ,
+\qquad
+\alpha_{uu}=\frac1{\ell^2}\frac R{Q^2}.
+\]
+
+Werden zusätzlich beide Tangentenkomponenten durch denselben positiven
+konstanten Faktor \(k\) geteilt, verändert sich der Winkel nicht. Dabei
+skalieren \(N\) und \(Q\) jeweils mit \(1/k^2\), und \(R\) mit
+\(1/k^4\). In \(N/Q\) und \(R/Q^2\) kürzen sich diese Faktoren heraus.
+Die gemeinsame Skalierung kann somit die Zahlenbereiche anpassen, ohne die
+mathematischen Winkelableitungen zu verändern.
+
+### 14.7 Herleitung der zulässigen Geschwindigkeitsbereiche
+
+Sei \(d(u)\) eine räumliche Ableitung mit den bekannten Extremwerten
+\(d_{\min}\) und \(d_{\max}\). Eine Geschwindigkeitsbedingung lautet
+
+\[
+b_{\min}\leq d(u)V\leq b_{\max}
+\quad\text{für alle }u.
+\]
+
+Für festes \(V\geq0\) ist die Abbildung \(d\mapsto dV\) monoton.
+Daher genügt es, die Bedingung für beide Extremwerte zu erfüllen. Für einen
+solchen Extremwert \(d\) ergibt sich durch Division
+
+\[
+I(d)=
+\begin{cases}
+[b_{\min}/d,\ b_{\max}/d],&d>0,\\
+[b_{\max}/d,\ b_{\min}/d],&d<0,\\
+\mathbb R,&d=0\ \text{und}\ b_{\min}\leq0\leq b_{\max},\\
+\varnothing,&d=0\ \text{und}\ 0\notin[b_{\min},b_{\max}].
+\end{cases}
+\]
+
+Der Richtungswechsel der Ungleichungen beim Dividieren durch eine negative
+Zahl erklärt die vertauschten Grenzen für \(d<0\). Das zulässige
+Geschwindigkeitsintervall dieser Bedingung ist
+
+\[
+I_V=[0,\infty)\cap I(d_{\min})\cap I(d_{\max}).
+\]
+
+Für Beschleunigungsgrenzen lautet die Ungleichung dagegen
+
+\[
+a_{\min}\leq d(u)V^2\leq a_{\max}.
+\]
+
+Mit \(w=V^2\geq0\) entsteht dieselbe lineare Intervallaufgabe wie zuvor.
+Ist ihr nichtleeres Ergebnis \([w_{\min},w_{\max}]\), so folgt aufgrund
+der Monotonie der Quadratwurzel
+
+\[
+I_V=[\sqrt{w_{\min}},\sqrt{w_{\max}}].
+\]
+
+Eine unbeschränkte obere Grenze bleibt dabei unbeschränkt. Die Vorgehensweise
+berücksichtigt auch asymmetrische Limits und gegebenenfalls positive
+Geschwindigkeitsuntergrenzen.
+
+Pro Segment gibt es sechs solche Bedingungen: zwei Achsgeschwindigkeiten,
+zwei Achsbeschleunigungen, die Winkelgeschwindigkeit und die Winkelbeschleunigung.
+Bezeichne ihre Intervalle mit \(I_{i,j}\). Dann ist
+
+\[
+I_i=\bigcap_{j=1}^{6} I_{i,j},
+\qquad
+I_{\mathrm{gesamt}}=\bigcap_i I_i.
+\]
+
+Für einen nichtleeren gemeinsamen Bereich mit endlicher oberer Grenze gilt
+
+\[
+V_{\min}=\max_{i,j} V_{\min,i,j},
+\qquad
+V_{\max}=\min_{i,j} V_{\max,i,j}.
+\]
+
+Ist \(V_{\max}>0\) und \(V_{\min}\leq V_{\max}\), wird
+\(V_{\mathrm{opt}}=V_{\max}\) gewählt. Ein leerer Bereich bedeutet
+Unvereinbarkeit der Bedingungen. Ein unbeschränkter Bereich bedeutet dagegen,
+dass die Bedingungen kein endliches Maximum festlegen, nicht dass keine
+positive Geschwindigkeit möglich wäre.
+
+### 14.8 Herleitung des zeitparametrisierten Ergebnisses
+
+Das Segment beginnt, wenn \(s(t)=s_i\) erreicht wird. Deshalb ist
+
+\[
+t_{b,i}=\frac{s_i}{V_{\mathrm{opt}}},
+\qquad
+\Delta t_i=\frac{\ell_i}{V_{\mathrm{opt}}},
+\qquad
+T=\frac L{V_{\mathrm{opt}}}.
+\]
+
+Mit \(\tau=t-t_{b,i}\) folgt innerhalb des Segments
+
+\[
+u=s-s_i=V_{\mathrm{opt}}t-s_i=V_{\mathrm{opt}}\tau.
+\]
+
+Einsetzen in ein beliebiges Segmentpolynom ergibt
+
+\[
+p(u)=a+bu+cu^2+du^3
+\quad\Longrightarrow\quad
+p(\tau)=a+(bV_{\mathrm{opt}})\tau
+ +(cV_{\mathrm{opt}}^2)\tau^2
+ +(dV_{\mathrm{opt}}^3)\tau^3.
+\]
+
+Es wird also kein neues Polynom angepasst; die vorhandenen Koeffizienten werden
+durch eine exakte Variablensubstitution in Zeitkoeffizienten überführt.
+
+Für die Richtung liefern die zeitlichen Tangenten denselben Winkel, weil
+\(V_{\mathrm{opt}}>0\) beide Komponenten gleich skaliert:
+
+\[
+\operatorname{atan2}(\dot y,\dot x)
+=\operatorname{atan2}(Vy',Vx')
+\equiv\operatorname{atan2}(y',x')\pmod{2\pi}.
+\]
+
+Der Hauptwert von \(\operatorname{atan2}\) beschreibt nur eine Umdrehung.
+Für eine fortlaufende Darstellung wird ein ganzzahliges \(k\) so gewählt,
+dass \(\alpha+2\pi k\) dem vorherigen Referenzwinkel möglichst nahe liegt:
+
+\[
+k=\operatorname{round}\!\left(
+\frac{\alpha_{\mathrm{ref}}-\alpha}{2\pi}\right).
+\]
+
+Damit ändert sich lediglich die Darstellung derselben Richtung. Echte
+geometrische Unstetigkeiten werden nicht entfernt. Die mathematische Aussage
+über Beschleunigungen setzt entsprechend geeignete Segmentübergänge voraus;
+das Verfahren ergänzt keine Übergangsbögen oder Beschleunigungsrampen.
