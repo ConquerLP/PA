@@ -254,6 +254,7 @@ AX_MIN <= x''(u)*V^2    <= AX_MAX
 AY_MIN <= y''(u)*V^2    <= AY_MAX
 ALPHA_V_MIN <= alpha'(u)*V    <= ALPHA_V_MAX
 ALPHA_A_MIN <= alpha''(u)*V^2 <= ALPHA_A_MAX
+0 <= V <= 12/60 m/s
 ```
 
 Für jeden Extremwert `d` löst `velocity_limit_from_derivative` die Ungleichung
@@ -278,9 +279,13 @@ Die untere Grenze wird maximiert, die endliche obere Grenze minimiert.
 Bei `lower > upper` ist der Schnitt ungültig. Leere Intervalle werden nicht
 durch eine Toleranz verbreitert.
 
+Zusätzlich gilt eine globale Bahngeschwindigkeitsgrenze
+\(V \le 12\,\mathrm{m/min} = 0.2\,\mathrm{m/s}\).
+
 `calculate_segment_limit` schneidet die sechs Bedingungen eines Segments.
-`calculate_optimized_path` schneidet danach alle Segmentintervalle. Die globale
-obere Grenze wird als `result.velocity` gewählt.
+`calculate_optimized_path` schneidet danach alle Segmentintervalle und die
+globale Bahngeschwindigkeitsgrenze. Die globale obere Grenze wird als
+`result.velocity` gewählt.
 
 Ein leerer Schnitt oder eine obere Grenze kleiner/gleich null bedeutet, dass
 keine positive gemeinsame Geschwindigkeit existiert. Ein nach oben unbegrenzter
@@ -814,7 +819,7 @@ Bezeichne ihre Intervalle mit \(I_{i,j}\). Dann ist
 \[
 I_i=\bigcap_{j=1}^{6} I_{i,j},
 \qquad
-I_{\mathrm{gesamt}}=\bigcap_i I_i.
+I_{\mathrm{gesamt}}=\left(\bigcap_i I_i\right)\cap[0,0.2].
 \]
 
 Für einen nichtleeren gemeinsamen Bereich mit endlicher oberer Grenze gilt
@@ -822,7 +827,7 @@ Für einen nichtleeren gemeinsamen Bereich mit endlicher oberer Grenze gilt
 \[
 V_{\min}=\max_{i,j} V_{\min,i,j},
 \qquad
-V_{\max}=\min_{i,j} V_{\max,i,j}.
+V_{\max}=\min\left(0.2,\min_{i,j} V_{\max,i,j}\right).
 \]
 
 Ist \(V_{\max}>0\) und \(V_{\min}\leq V_{\max}\), wird

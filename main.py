@@ -59,10 +59,6 @@ def export_optimized_path(result, filename=OUTPUT_FILENAME):
             sheet.cell(row, 6 + j, segment.y.coefficients[j])
         sheet.cell(row, 10, segment.alpha_start_rad)
         sheet.cell(row, 11, segment.alpha_start_deg)
-        if segment.velocity_interval.unbounded:
-            sheet.cell(row, 12, "unbounded")
-        else:
-            sheet.cell(row, 12, segment.velocity_interval.upper)
     row = result.count + 2
     sheet.cell(row, 1, result.total_time)
     sheet.cell(row, 12, result.velocity)

@@ -28,6 +28,8 @@ OFFSET_LENGTH = 0.15  # Offset at each end of the input path, in metres.
 
 # Set actual limits
 # V in m / s
+PATH_V_MAX = 12.0 / 60.0  # Maximum path speed: 12 m/min.
+
 VX_MIN = -1.0
 VX_MAX =  1.0
 
@@ -964,10 +966,11 @@ def extract_weld_path(source, result, offset=OFFSET_LENGTH):
 def calculate_optimized_path(source, work, result):
     """Find one maximum constant parameter speed and build its timed path.
 
-    Pass 1 computes each source segment's admissible interval and intersects
-    all intervals into result.velocity_interval. Reject an empty range or
-    one without positive speeds. An unbounded range is also rejected: it
-    may admit positive speeds but provides no finite maximum to select.
+    Pass 1 computes each source segment's admissible interval, intersects
+    all intervals into result.velocity_interval, and applies the global path
+    speed limit. Reject an empty range or one without positive speeds. An
+    unbounded range is also rejected: it may admit positive speeds but
+    provides no finite maximum to select.
 
     Pass 2 uses the global upper bound V for every segment. From s=V*t,
     tb=sb/V, duration=length/V, and total_time=total_length/V. Substitute
@@ -995,6 +998,11 @@ def calculate_optimized_path(source, work, result):
             end = source.segments[i + 1].sb
         calculate_segment_limit(segment, end - segment.sb, work)
         intersect_intervals(result.velocity_interval, segment.velocity_interval)
+    if result.velocity_interval.unbounded or PATH_V_MAX < result.velocity_interval.upper:
+        result.velocity_interval.upper = PATH_V_MAX
+    result.velocity_interval.unbounded = False
+    if result.velocity_interval.lower > result.velocity_interval.upper:
+        result.velocity_interval.valid = False
     interval = result.velocity_interval
     if not interval.valid or (not interval.unbounded and interval.upper <= 0.0):
         raise ValueError("No positive constant path velocity satisfies all constraints.")
