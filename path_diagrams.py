@@ -3,15 +3,50 @@ import sys
 
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
-from path_optimizer import polynomial_value, angle_value
+from path_optimizer import (Polynomial, derivative_polynomial,
+                            polynomial_value, angle_value)
 
 PLOT_SAMPLES = 81
 WINDOW_MIN_WIDTH = 1280
 WINDOW_MIN_HEIGHT = 720
-PLOT_MIN_HEIGHT = 240
+PLOT_MIN_HEIGHT = 128
+SCROLL_MARGIN_WIDTH = 48
 
 
-def _add_plot_panel(column, title):
+class _PlotScrollArea(QtWidgets.QScrollArea):
+    """Size each expanded panel to half the viewport, regardless of plot count."""
+
+    def __init__(self):
+        super().__init__()
+        self.plot_panels = []
+        self.viewport().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (watched is self.viewport()
+                and event.type() == QtCore.QEvent.Type.Resize):
+            self.update_plot_heights()
+        return super().eventFilter(watched, event)
+
+    def update_plot_heights(self):
+        content_layout = self.widget().layout()
+        margins = content_layout.contentsMargins()
+        column = content_layout.itemAt(0).layout()
+        panel_height = (self.viewport().height() - margins.top()
+                        - margins.bottom() - column.spacing()) // 2
+        panel_width = max(1, (self.viewport().width() - margins.left()
+                             - margins.right() - content_layout.spacing()) // 2)
+        for panel in self.plot_panels:
+            header_height = panel._toggle_button.sizeHint().height()
+            description_height = panel._description.heightForWidth(panel_width)
+            panel._description.setFixedHeight(description_height)
+            panel._graphics.setFixedHeight(max(
+                PLOT_MIN_HEIGHT,
+                panel_height - header_height - description_height
+                - 2 * panel.layout().spacing(),
+            ))
+
+
+def _add_plot_panel(column, title, description):
     """Add a collapsible plot that shares the available space in its column."""
     panel = QtWidgets.QWidget()
     layout = QtWidgets.QVBoxLayout(panel)
@@ -26,6 +61,12 @@ def _add_plot_panel(column, title):
                          QtWidgets.QSizePolicy.Policy.Fixed)
     layout.addWidget(button)
 
+    description_label = QtWidgets.QLabel(description)
+    description_label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+    description_label.setWordWrap(True)
+    description_label.setToolTip(description)
+    layout.addWidget(description_label)
+
     graphics = pg.GraphicsLayoutWidget()
     graphics.setMinimumSize(0, PLOT_MIN_HEIGHT)
     graphics.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
@@ -35,19 +76,17 @@ def _add_plot_panel(column, title):
 
     def toggle(expanded):
         graphics.setVisible(expanded)
-        column.setStretch(column.indexOf(panel), 1 if expanded else 0)
-        panel.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                            QtWidgets.QSizePolicy.Policy.Expanding if expanded
-                            else QtWidgets.QSizePolicy.Policy.Fixed)
+        description_label.setVisible(expanded)
         button.setArrowType(QtCore.Qt.ArrowType.DownArrow if expanded
                             else QtCore.Qt.ArrowType.RightArrow)
 
     button.toggled.connect(toggle)
     panel.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                        QtWidgets.QSizePolicy.Policy.Expanding)
-    column.addWidget(panel, stretch=1)
+                        QtWidgets.QSizePolicy.Policy.Fixed)
+    column.addWidget(panel)
     panel._toggle_button = button
     panel._graphics = graphics
+    panel._description = description_label
     return panel, plot
 
 
@@ -72,6 +111,45 @@ def _configure_plot(plot, title, left_label, bottom_label):
     plot.setLabel("bottom", bottom_label)
     plot.showGrid(x=True, y=True, alpha=0.3)
     plot.getViewBox().setMouseEnabled(x=True, y=True)
+
+
+def _segment_motion_values(segment, start, end, initial_distance):
+    """Geometric arc length and its derivatives from local time polynomials.
+
+    Integrate speed with Simpson's rule on each display interval. Derivatives
+    are analytic inside each segment; no impulses at segment joins are modeled.
+    """
+    dx, dy, ddx, ddy = (Polynomial() for _ in range(4))
+    derivative_polynomial(segment.x, 1, dx)
+    derivative_polynomial(segment.y, 1, dy)
+    derivative_polynomial(segment.x, 2, ddx)
+    derivative_polynomial(segment.y, 2, ddy)
+
+    def speed_at(time):
+        return math.hypot(polynomial_value(dx, time),
+                          polynomial_value(dy, time))
+
+    duration = end - start
+    times, distances, speeds, accelerations = [], [], [], []
+    distance = initial_distance
+    previous_time = 0.0
+    for index in range(PLOT_SAMPLES):
+        time = duration * index / (PLOT_SAMPLES - 1)
+        vx, vy = polynomial_value(dx, time), polynomial_value(dy, time)
+        speed = math.hypot(vx, vy)
+        if index:
+            midpoint_speed = speed_at((previous_time + time) / 2.0)
+            distance += ((time - previous_time) / 6.0
+                         * (speeds[-1] + 4.0 * midpoint_speed + speed))
+        ax, ay = polynomial_value(ddx, time), polynomial_value(ddy, time)
+        # At zero speed the derivative of the norm may be undefined.
+        acceleration = (vx * ax + vy * ay) / speed if speed > 0.0 else math.nan
+        times.append(start + time)
+        distances.append(distance)
+        speeds.append(speed)
+        accelerations.append(acceleration)
+        previous_time = time
+    return times, distances, speeds, accelerations
 
 
 def _add_crosshairs(window, plots, coordinate_label):
@@ -149,10 +227,13 @@ def create_diagrams(result, total_length, inputfile=""):
     information.setAlignment(alignment)
     layout.addWidget(information)
 
-    scroll_area = QtWidgets.QScrollArea()
+    scroll_area = _PlotScrollArea()
     scroll_area.setWidgetResizable(True)
     content = QtWidgets.QWidget()
     columns_layout = QtWidgets.QHBoxLayout(content)
+    columns_layout.setContentsMargins(SCROLL_MARGIN_WIDTH, 9,
+                                      SCROLL_MARGIN_WIDTH, 9)
+    columns_layout.setSpacing(SCROLL_MARGIN_WIDTH)
     columns = []
     for index in range(2):
         column = QtWidgets.QVBoxLayout()
@@ -171,18 +252,50 @@ def create_diagrams(result, total_length, inputfile=""):
 
     # Extend this list to add panels later; the layout always uses two columns.
     plot_definitions = (
-        ("x(t)", "x [m]", "time [s]"),
-        ("y(t)", "y [m]", "time [s]"),
-        ("p(t) = (x(t), y(t))", "y [m]", "x [m]"),
-        ("alpha(t)", "alpha [deg]", "time [s]"),
+        ("x(t)", "x [m]", "time [s]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<i>x</i><sub>i</sub>(τ) = a<sub>x,i</sub> + b<sub>x,i</sub>τ + "
+         "c<sub>x,i</sub>τ<sup>2</sup> + d<sub>x,i</sub>τ<sup>3</sup></span><br>"
+         "X-Position; lokale Segmentzeit τ = t − t<sub>b,i</sub>."),
+        ("y(t)", "y [m]", "time [s]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<i>y</i><sub>i</sub>(τ) = a<sub>y,i</sub> + b<sub>y,i</sub>τ + "
+         "c<sub>y,i</sub>τ<sup>2</sup> + d<sub>y,i</sub>τ<sup>3</sup></span><br>"
+         "Y-Position; lokale Segmentzeit τ = t − t<sub>b,i</sub>."),
+        ("p(t) = (x(t), y(t))", "y [m]", "x [m]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<b>p</b>(t) = (x(t), y(t))</span><br>Geometrie der geglätteten Eingangsbahn."),
+        ("alpha(t)", "alpha [deg]", "time [s]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "α(t) = atan2(ẏ(t), ẋ(t))</span><br>"
+         "Tangentenwinkel; Winkelzweige werden kontinuierlich fortgesetzt."),
+        ("s_geom(t): Geometrische Strecke", "s_geom [m]", "time [s]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<i>s</i><sub>geom</sub>(t) = ∫<sub>0</sub><sup>t</sup> ‖<b>ṗ</b>(τ)‖ dτ"
+         "</span><br>Kurvenlänge, numerisch integriert. "
+         "Bahnparameter: <i>s</i><sub>param</sub>(t) = Vt."),
+        ("s_geom'(t): Bahngeschwindigkeit", "ds_geom/dt [m/s]", "time [s]",
+         "<span style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<i>ṡ</i><sub>geom</sub>(t) = ‖<b>ṗ</b>(t)‖ = "
+         "√<span style='text-decoration: overline'>ẋ(t)<sup>2</sup> + ẏ(t)<sup>2</sup></span>"
+         "</span><br>Kann bei näherungsweiser Bogenlängenparametrisierung trotz konstantem V schwanken."),
+        ("s_geom''(t): Tangentialbeschleunigung", "d²s_geom/dt² [m/s²]", "time [s]",
+         "<table cellspacing='0' cellpadding='0' style='font-family: Cambria, serif; font-size: 13pt'>"
+         "<tr><td rowspan='2'><i>s̈</i><sub>geom</sub>(t) = &nbsp;</td>"
+         "<td align='center'>ẋ(t)ẍ(t) + ẏ(t)ÿ(t)<hr></td></tr>"
+         "<tr><td align='center'>‖<b>ṗ</b>(t)‖</td></tr></table>"
+         "Änderung des Geschwindigkeitsbetrags; ohne Normalbeschleunigung."),
     )
     plots = []
     window._plot_panels = []
-    for index, (title, left_label, bottom_label) in enumerate(plot_definitions):
-        panel, plot = _add_plot_panel(columns[index % 2], title)
+    for index, (title, left_label, bottom_label, description) in enumerate(plot_definitions):
+        panel, plot = _add_plot_panel(columns[index % 2], title, description)
         _configure_plot(plot, title, left_label, bottom_label)
         window._plot_panels.append(panel)
         plots.append(plot)
+
+    scroll_area.plot_panels = window._plot_panels
+    scroll_area.update_plot_heights()
 
     toggle_all_button = QtWidgets.QPushButton("Alle einklappen")
 
@@ -204,7 +317,8 @@ def create_diagrams(result, total_length, inputfile=""):
     layout.insertWidget(1, toggle_all_button)
     window._toggle_all_button = toggle_all_button
 
-    x_plot, y_plot, position_plot, alpha_plot = plots
+    (x_plot, y_plot, position_plot, alpha_plot,
+     distance_plot, velocity_plot, acceleration_plot) = plots
     position_plot.getViewBox().setAspectLocked(True)
 
     pens = {
@@ -213,6 +327,7 @@ def create_diagrams(result, total_length, inputfile=""):
         "position": pg.mkPen("#25823b", width=2),
         "alpha": pg.mkPen("#7b3fa1", width=2),
     }
+    distance = 0.0
     for index in range(result.count):
         segment = result.segments[index]
         end = (result.segments[index + 1].tb
@@ -224,8 +339,14 @@ def create_diagrams(result, total_length, inputfile=""):
         y_plot.plot(values[0], values[2], pen=pens["y"])
         position_plot.plot(values[1], values[2], pen=pens["position"])
         alpha_plot.plot(values[0], values[3], pen=pens["alpha"])
+        motion = _segment_motion_values(segment, segment.tb, end, distance)
+        distance = motion[1][-1]
+        distance_plot.plot(motion[0], motion[1], pen=pens["position"])
+        velocity_plot.plot(motion[0], motion[2], pen=pens["x"])
+        acceleration_plot.plot(motion[0], motion[3], pen=pens["y"])
 
-    for plot in (x_plot, y_plot, alpha_plot):
+    for plot in (x_plot, y_plot, alpha_plot,
+                 distance_plot, velocity_plot, acceleration_plot):
         plot.setXRange(0.0, result.total_time, padding=0.0)
     _add_crosshairs(window, plots, coordinate_label)
     return window

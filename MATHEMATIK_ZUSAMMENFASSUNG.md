@@ -35,6 +35,19 @@ Parametergeschwindigkeit; die tatsächliche geometrische Geschwindigkeit ist
 Die Achs- und Winkelableitungen werden aus den tatsächlich vorliegenden
 Polynomen berechnet.
 
+Die Diagramme `s(t)`, `s'(t)` und `s''(t)` zeigen die geometrische
+Strecke und ihre zeitlichen Ableitungen aus den Ergebnis-Zeitpolynomen:
+`s'(t) = sqrt(x_dot(t)^2 + y_dot(t)^2)` und
+`s''(t) = (x_dot*x_ddot + y_dot*y_ddot) / s'(t)`.
+`s(t)` beginnt bei null und integriert `s'(t)` numerisch mit der Simpson-Regel
+zwischen den Plot-Abtastpunkten, kumuliert über alle Segmente.
+Dieses Diagramm-`s` kann vom Bahnparameter `s` des Rechenkerns abweichen,
+wenn dessen Parametrisierung nur näherungsweise der Bogenlänge entspricht.
+Die Ableitungen werden analytisch aus den Polynomen bestimmt; bei null
+Geschwindigkeit wird die möglicherweise undefinierte zweite Streckenableitung
+als Lücke dargestellt. Segmentgrenzen werden getrennt dargestellt, ohne
+zusätzliche Strecke für Positionssprünge oder Impulse für Geschwindigkeitssprünge.
+
 Die Rechnung betrachtet glatte Abschnitte innerhalb der Segmente einschliesslich
 ihrer Randwerte. Sie prüft nicht, ob Position, Tangente und Ableitungen zwischen
 benachbarten Segmenten zusammenpassen. Physische Sprünge an Segmentübergängen
