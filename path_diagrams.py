@@ -1,6 +1,7 @@
 import math
 import sys
 
+import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 from path_optimizer import (Polynomial, derivative_polynomial,
@@ -219,6 +220,76 @@ def _add_crosshairs(window, plots, coordinate_label):
     ]
 
 
+def _visible_curve_points(curves, bounds):
+    """Clip displayed polylines to the viewport, including edge intersections."""
+    (xmin, xmax), (ymin, ymax) = bounds
+    points = []
+    for curve in curves:
+        x, y = curve.getData()
+        if x is None or y is None:
+            continue
+        x, y = np.asarray(x), np.asarray(y)
+        inside = (np.isfinite(x) & np.isfinite(y) & (x >= xmin)
+                  & (x <= xmax) & (y >= ymin) & (y <= ymax))
+        points.extend(zip(x[inside], y[inside]))
+        # Visible extrema may fall between sample points at the viewport edges.
+        for axis, edges in ((x, (xmin, xmax)), (y, (ymin, ymax))):
+            delta = np.diff(axis)
+            finite = (np.isfinite(x[:-1]) & np.isfinite(x[1:])
+                      & np.isfinite(y[:-1]) & np.isfinite(y[1:]) & (delta != 0))
+            for edge in edges:
+                fraction = np.full(delta.shape, np.nan)
+                np.divide(edge - axis[:-1], delta, out=fraction, where=finite)
+                crossing = finite & (fraction >= 0) & (fraction <= 1)
+                indices = np.flatnonzero(crossing)
+                px = x[indices] + fraction[indices] * np.diff(x)[indices]
+                py = y[indices] + fraction[indices] * np.diff(y)[indices]
+                visible = ((px >= xmin - 1e-12) & (px <= xmax + 1e-12)
+                           & (py >= ymin - 1e-12) & (py <= ymax + 1e-12))
+                points.extend(zip(px[visible], py[visible]))
+    return points
+
+
+def _add_visible_extrema(window, plots):
+    """Mark min/max y of the visible rendered curves; never affect auto-ranging."""
+    window._extrema_callbacks = []
+    window._extrema_items = []
+    for plot in plots:
+        curves = tuple(plot.listDataItems())
+        marker = pg.ScatterPlotItem(size=10, pen=pg.mkPen("w", width=1))
+        minimum_label = pg.TextItem(color="#1565c0", anchor=(0, 1), fill="#ffffffdd")
+        maximum_label = pg.TextItem(color="#b33a00", anchor=(1, 0), fill="#ffffffdd")
+        for item in (marker, minimum_label, maximum_label):
+            plot.addItem(item, ignoreBounds=True)
+
+        def update(*args, current_plot=plot, data=curves, dots=marker,
+                   low_label=minimum_label, high_label=maximum_label):
+            points = _visible_curve_points(data, current_plot.getViewBox().viewRange())
+            if not points:
+                dots.clear()
+                low_label.hide()
+                high_label.hide()
+                return
+            low = min(points, key=lambda point: point[1])
+            high = max(points, key=lambda point: point[1])
+            equal = low[1] == high[1]
+            dots.setData([dict(pos=low, brush="#1565c0")]
+                         if equal else [dict(pos=low, brush="#1565c0"),
+                                        dict(pos=high, brush="#b33a00")])
+            low_label.setText(f"{'Min = Max' if equal else 'Min'}: {low[1]:.6g}\nx: {low[0]:.6g}")
+            low_label.setPos(*low)
+            low_label.show()
+            high_label.setVisible(not equal)
+            if not equal:
+                high_label.setText(f"Max: {high[1]:.6g}\nx: {high[0]:.6g}")
+                high_label.setPos(*high)
+
+        plot.getViewBox().sigRangeChanged.connect(update)
+        update()
+        window._extrema_callbacks.append(update)
+        window._extrema_items.append((marker, minimum_label, maximum_label))
+
+
 def create_diagrams(result, total_length, inputfile=""):
     pg.setConfigOptions(antialias=True, background="w", foreground="k")
 
@@ -342,6 +413,7 @@ def create_diagrams(result, total_length, inputfile=""):
                  distance_plot, velocity_plot, acceleration_plot):
         plot.setXRange(0.0, result.total_time, padding=0.0)
     _add_crosshairs(window, plots, coordinate_label)
+    _add_visible_extrema(window, plots)
     summary_widget = QtWidgets.QWidget()
     summary_layout = QtWidgets.QVBoxLayout(summary_widget)
     summary_layout.setContentsMargins(24, 24, 24, 24)
