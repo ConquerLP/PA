@@ -5,7 +5,12 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 from path_optimizer import (Polynomial, derivative_polynomial,
-                            polynomial_value, angle_value)
+                            polynomial_value, angle_value, Workspace,
+                            prepare_tangent, angle_derivatives,
+                            VX_MIN, VX_MAX, VY_MIN, VY_MAX,
+                            AX_MIN, AX_MAX, AY_MIN, AY_MAX,
+                            ALPHA_V_MIN, ALPHA_V_MAX, ALPHA_A_MIN, ALPHA_A_MAX,
+                            PATH_V_MAX)
 
 PLOT_SAMPLES = 81
 WINDOW_MIN_WIDTH = 1280
@@ -71,7 +76,7 @@ def _add_plot_panel(column, title, description):
     button.setChecked(True)
     button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
     button.setArrowType(QtCore.Qt.ArrowType.DownArrow)
-    button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+    button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
                          QtWidgets.QSizePolicy.Policy.Fixed)
     layout.addWidget(button)
 
@@ -80,6 +85,8 @@ def _add_plot_panel(column, title, description):
     description_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop
                                     | QtCore.Qt.AlignmentFlag.AlignLeft)
     description_label.setWordWrap(True)
+    description_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                                     QtWidgets.QSizePolicy.Policy.Fixed)
     description_label.setToolTip(description)
     layout.addWidget(description_label)
 
@@ -127,6 +134,41 @@ def _configure_plot(plot, title, left_label, bottom_label):
     plot.setLabel("bottom", bottom_label)
     plot.showGrid(x=True, y=True, alpha=0.3)
     plot.getViewBox().setMouseEnabled(x=True, y=True)
+
+
+def _segment_derivative_values(segment, start, end, work):
+    """Evaluate analytic axis and angle derivatives of the time polynomials."""
+    duration = end - start
+    polynomials = [Polynomial() for _ in range(4)]
+    for destination, (source, order) in zip(
+            polynomials, ((segment.x, 1), (segment.y, 1),
+                          (segment.x, 2), (segment.y, 2))):
+        derivative_polynomial(source, order, destination)
+    prepare_tangent(segment, duration, work)
+    times = []
+    values = [[] for _ in range(6)]
+    for index in range(PLOT_SAMPLES):
+        z = index / (PLOT_SAMPLES - 1)
+        time = duration * z
+        times.append(start + time)
+        for target, polynomial in zip(values[:4], polynomials):
+            target.append(polynomial_value(polynomial, time))
+        angle_derivatives(z, work)
+        values[4].append(math.degrees(work.first_value / duration))
+        values[5].append(math.degrees(work.second_value / duration**2))
+    return times, values
+
+
+def _add_limit_lines(plot, lower, upper, unit):
+    for name, value in (("Untergrenze", lower), ("Obergrenze", upper)):
+        line = pg.InfiniteLine(
+            pos=value, angle=0, movable=False,
+            pen=pg.mkPen("#c43c39", width=1.5, style=QtCore.Qt.PenStyle.DashLine),
+            label=f"{name}: {value:.6g} {unit}",
+            labelOpts={"position": 0.5, "color": "#c43c39",
+                       "fill": "w", "movable": False},
+        )
+        plot.addItem(line)
 
 
 def _segment_motion_values(segment, start, end, initial_distance):
@@ -272,19 +314,32 @@ def _add_visible_extrema(window, plots):
                 return
             low = min(points, key=lambda point: point[1])
             high = max(points, key=lambda point: point[1])
+            view_box = current_plot.getViewBox()
+
+            def place_label(label, point, minimum):
+                # Use screen pixels so the separation survives zoom and resize.
+                bounds = view_box.viewRange()
+                left_half = point[0] <= (bounds[0][0] + bounds[0][1]) / 2
+                label.setAnchor((0 if left_half else 1, 1 if minimum else 0))
+                scene_point = view_box.mapViewToScene(QtCore.QPointF(*point))
+                scene_point += QtCore.QPointF(16 if left_half else -16,
+                                             -24 if minimum else 24)
+                label.setPos(view_box.mapSceneToView(scene_point))
+
             equal = low[1] == high[1]
             dots.setData([dict(pos=low, brush="#1565c0")]
                          if equal else [dict(pos=low, brush="#1565c0"),
                                         dict(pos=high, brush="#b33a00")])
             low_label.setText(f"{'Min = Max' if equal else 'Min'}: {low[1]:.6g}\nx: {low[0]:.6g}")
-            low_label.setPos(*low)
+            place_label(low_label, low, minimum=True)
             low_label.show()
             high_label.setVisible(not equal)
             if not equal:
                 high_label.setText(f"Max: {high[1]:.6g}\nx: {high[0]:.6g}")
-                high_label.setPos(*high)
+                place_label(high_label, high, minimum=False)
 
         plot.getViewBox().sigRangeChanged.connect(update)
+        plot.getViewBox().sigResized.connect(update)
         update()
         window._extrema_callbacks.append(update)
         window._extrema_items.append((marker, minimum_label, maximum_label))
@@ -349,14 +404,35 @@ def create_diagrams(result, total_length, inputfile=""):
          "Tatsächlicher Geschwindigkeitsbetrag; kann trotz konstantem Bahnparameter-V schwanken."),
         ("s_geom''(t): Tangentialbeschleunigung", "d²s_geom/dt² [m/s²]", "time [s]",
          "Änderung des Geschwindigkeitsbetrags, ohne Normalbeschleunigung durch Bahnkrümmung."),
+        ("x'(t): X-Geschwindigkeit", "dx/dt [m/s]", "time [s]",
+         "X-Geschwindigkeit aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
+        ("y'(t): Y-Geschwindigkeit", "dy/dt [m/s]", "time [s]",
+         "Y-Geschwindigkeit aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
+        ("x''(t): X-Beschleunigung", "d²x/dt² [m/s²]", "time [s]",
+         "X-Beschleunigung aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
+        ("y''(t): Y-Beschleunigung", "d²y/dt² [m/s²]", "time [s]",
+         "Y-Beschleunigung aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
+        ("alpha'(t): Winkelgeschwindigkeit", "dα/dt [°/s]", "time [s]",
+         "Änderung der Tangentenrichtung aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
+        ("alpha''(t): Winkelbeschleunigung", "d²α/dt² [°/s²]", "time [s]",
+         "Änderung der Winkelgeschwindigkeit aus den Zeitpolynomen; gestrichelt: zulässige Grenzen."),
     )
     plots = []
     window._plot_panels = []
+    # Indices in plot_definitions, ordered independently in each column.
+    column_order = ((0, 7, 9, 3, 11, 12), (1, 8, 10, 2, 4, 5, 6))
     for index, (title, left_label, bottom_label, description) in enumerate(plot_definitions):
-        panel, plot = _add_plot_panel(columns[index % 2], title, description)
+        column_index = 0 if index in column_order[0] else 1
+        panel, plot = _add_plot_panel(columns[column_index], title, description)
         _configure_plot(plot, title, left_label, bottom_label)
         window._plot_panels.append(panel)
         plots.append(plot)
+
+    for column, order in zip(columns, column_order):
+        for index in order:
+            column.removeWidget(window._plot_panels[index])
+        for index in order:
+            column.addWidget(window._plot_panels[index])
 
     scroll_area.plot_panels = window._plot_panels
     scroll_area.update_plot_heights()
@@ -382,7 +458,16 @@ def create_diagrams(result, total_length, inputfile=""):
     window._toggle_all_button = toggle_all_button
 
     (x_plot, y_plot, position_plot, alpha_plot,
-     distance_plot, velocity_plot, acceleration_plot) = plots
+     distance_plot, velocity_plot, acceleration_plot) = plots[:7]
+    derivative_plots = plots[7:]
+    derivative_limits = (
+        (VX_MIN, VX_MAX, "m/s"), (VY_MIN, VY_MAX, "m/s"),
+        (AX_MIN, AX_MAX, "m/s²"), (AY_MIN, AY_MAX, "m/s²"),
+        (math.degrees(ALPHA_V_MIN), math.degrees(ALPHA_V_MAX), "°/s"),
+        (math.degrees(ALPHA_A_MIN), math.degrees(ALPHA_A_MAX), "°/s²"),
+    )
+    for plot, (lower, upper, unit) in zip(derivative_plots, derivative_limits):
+        _add_limit_lines(plot, lower, upper, unit)
     position_plot.getViewBox().setAspectLocked(True)
 
     pens = {
@@ -392,6 +477,7 @@ def create_diagrams(result, total_length, inputfile=""):
         "alpha": pg.mkPen("#7b3fa1", width=2),
     }
     distance = 0.0
+    derivative_work = Workspace()
     for index in range(result.count):
         segment = result.segments[index]
         end = (result.segments[index + 1].tb
@@ -408,10 +494,15 @@ def create_diagrams(result, total_length, inputfile=""):
         distance_plot.plot(motion[0], motion[1], pen=pens["position"])
         velocity_plot.plot(motion[0], motion[2], pen=pens["x"])
         acceleration_plot.plot(motion[0], motion[3], pen=pens["y"])
+        derivative_times, derivative_values = _segment_derivative_values(
+            segment, segment.tb, end, derivative_work)
+        colors = ("x", "y", "x", "y", "alpha", "alpha")
+        for plot, samples, color in zip(derivative_plots, derivative_values, colors):
+            plot.plot(derivative_times, samples, pen=pens[color])
 
-    for plot in (x_plot, y_plot, alpha_plot,
-                 distance_plot, velocity_plot, acceleration_plot):
-        plot.setXRange(0.0, result.total_time, padding=0.0)
+    for plot in plots:
+        if plot is not position_plot:
+            plot.setXRange(0.0, result.total_time, padding=0.0)
     _add_crosshairs(window, plots, coordinate_label)
     _add_visible_extrema(window, plots)
     summary_widget = QtWidgets.QWidget()
@@ -430,6 +521,18 @@ def create_diagrams(result, total_length, inputfile=""):
         value_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         summary_form.addRow(name + ":", value_label)
     summary_layout.addLayout(summary_form)
+    limits_group = QtWidgets.QGroupBox("Eingestellte Grenzwerte")
+    limits_form = QtWidgets.QFormLayout(limits_group)
+    limits_form.setVerticalSpacing(12)
+    limits_form.addRow("Maximale Parametergeschwindigkeit:",
+                       QtWidgets.QLabel(f"{PATH_V_MAX:.6g} m/s"))
+    limit_names = ("X-Geschwindigkeit", "Y-Geschwindigkeit",
+                   "X-Beschleunigung", "Y-Beschleunigung",
+                   "Winkelgeschwindigkeit", "Winkelbeschleunigung")
+    for name, (lower, upper, unit) in zip(limit_names, derivative_limits):
+        limits_form.addRow(name + ":",
+                           QtWidgets.QLabel(f"{lower:.6g} bis {upper:.6g} {unit}"))
+    summary_layout.addWidget(limits_group)
     summary_layout.addStretch()
     tabs.addTab(summary_widget, "Ergebnis")
     window._summary_widget = summary_widget
