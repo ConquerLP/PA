@@ -5,11 +5,12 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 from path_optimizer import (Polynomial, derivative_polynomial,
                             polynomial_value, angle_value)
+from path_checks import create_checks_widget
 
 PLOT_SAMPLES = 81
 WINDOW_MIN_WIDTH = 1280
 WINDOW_MIN_HEIGHT = 720
-PLOT_MIN_HEIGHT = 128
+PLOT_MIN_HEIGHT = 96
 SCROLL_MARGIN_WIDTH = 48
 
 
@@ -242,7 +243,10 @@ def create_diagrams(result, total_length, inputfile=""):
         columns.append(column)
     columns_layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
     scroll_area.setWidget(content)
-    layout.addWidget(scroll_area, stretch=1)
+    tabs = QtWidgets.QTabWidget()
+    tabs.addTab(scroll_area, "Plots")
+    layout.addWidget(tabs, stretch=1)
+    window._tabs = tabs
     window._scroll_area = scroll_area
 
     coordinate_label = QtWidgets.QLabel("")
@@ -328,6 +332,7 @@ def create_diagrams(result, total_length, inputfile=""):
         "alpha": pg.mkPen("#7b3fa1", width=2),
     }
     distance = 0.0
+    acceleration_values = []
     for index in range(result.count):
         segment = result.segments[index]
         end = (result.segments[index + 1].tb
@@ -341,6 +346,7 @@ def create_diagrams(result, total_length, inputfile=""):
         alpha_plot.plot(values[0], values[3], pen=pens["alpha"])
         motion = _segment_motion_values(segment, segment.tb, end, distance)
         distance = motion[1][-1]
+        acceleration_values.extend(motion[3])
         distance_plot.plot(motion[0], motion[1], pen=pens["position"])
         velocity_plot.plot(motion[0], motion[2], pen=pens["x"])
         acceleration_plot.plot(motion[0], motion[3], pen=pens["y"])
@@ -349,6 +355,9 @@ def create_diagrams(result, total_length, inputfile=""):
                  distance_plot, velocity_plot, acceleration_plot):
         plot.setXRange(0.0, result.total_time, padding=0.0)
     _add_crosshairs(window, plots, coordinate_label)
+    checks_widget = create_checks_widget(result, acceleration_values)
+    tabs.addTab(checks_widget, "Grenzwerte und Abweichungen")
+    window._checks_widget = checks_widget
     return window
 
 
