@@ -12,7 +12,8 @@ from path_optimizer import (Polynomial, derivative_polynomial,
                             ALPHA_V_MIN, ALPHA_V_MAX, ALPHA_A_MIN, ALPHA_A_MAX,
                             PATH_V_MAX)
 
-PLOT_SAMPLES = 81
+# Display sampling only; analytic derivatives and optimizer limits are unchanged.
+PLOT_SAMPLES = 401
 WINDOW_MIN_WIDTH = 1280
 WINDOW_MIN_HEIGHT = 720
 PLOT_MIN_HEIGHT = 96
@@ -78,7 +79,16 @@ def _add_plot_panel(column, title, description):
     button.setArrowType(QtCore.Qt.ArrowType.DownArrow)
     button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
                          QtWidgets.QSizePolicy.Policy.Fixed)
-    layout.addWidget(button)
+    header_layout = QtWidgets.QHBoxLayout()
+    header_layout.setContentsMargins(0, 0, 0, 0)
+    header_layout.setSpacing(8)
+    header_layout.addWidget(button, stretch=1)
+    difference_label = QtWidgets.QLabel("Δ (Max − Min): —")
+    difference_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight
+                                  | QtCore.Qt.AlignmentFlag.AlignVCenter)
+    difference_label.setToolTip("Differenz der sichtbaren Y-Extremwerte; aktualisiert beim Zoomen und Verschieben.")
+    header_layout.addWidget(difference_label)
+    layout.addLayout(header_layout)
 
     description_label = QtWidgets.QLabel(description)
     description_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
@@ -95,11 +105,13 @@ def _add_plot_panel(column, title, description):
     graphics.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                            QtWidgets.QSizePolicy.Policy.Expanding)
     plot = graphics.addPlot()
+    plot._difference_label = difference_label
     layout.addWidget(graphics, stretch=1)
 
     def toggle(expanded):
         graphics.setVisible(expanded)
         description_label.setVisible(expanded)
+        difference_label.setVisible(expanded)
         button.setArrowType(QtCore.Qt.ArrowType.DownArrow if expanded
                             else QtCore.Qt.ArrowType.RightArrow)
 
@@ -110,6 +122,7 @@ def _add_plot_panel(column, title, description):
     panel._toggle_button = button
     panel._graphics = graphics
     panel._description = description_label
+    panel._difference_label = difference_label
     return panel, plot
 
 
@@ -298,6 +311,9 @@ def _add_visible_extrema(window, plots):
     window._extrema_items = []
     for plot in plots:
         curves = tuple(plot.listDataItems())
+        difference_label = plot._difference_label
+        axis_text = plot.getAxis("left").labelText
+        unit = axis_text.rsplit("[", 1)[-1].rstrip("]") if "[" in axis_text else ""
         marker = pg.ScatterPlotItem(size=10, pen=pg.mkPen("w", width=1))
         minimum_label = pg.TextItem(color="#1565c0", anchor=(0, 1), fill="#ffffffdd")
         maximum_label = pg.TextItem(color="#b33a00", anchor=(1, 0), fill="#ffffffdd")
@@ -305,15 +321,18 @@ def _add_visible_extrema(window, plots):
             plot.addItem(item, ignoreBounds=True)
 
         def update(*args, current_plot=plot, data=curves, dots=marker,
-                   low_label=minimum_label, high_label=maximum_label):
+                   low_label=minimum_label, high_label=maximum_label,
+                   difference=difference_label, difference_unit=unit):
             points = _visible_curve_points(data, current_plot.getViewBox().viewRange())
             if not points:
                 dots.clear()
                 low_label.hide()
                 high_label.hide()
+                difference.setText("Δ (Max − Min): —")
                 return
             low = min(points, key=lambda point: point[1])
             high = max(points, key=lambda point: point[1])
+            difference.setText(f"Δ (Max − Min): {high[1] - low[1]:.6g} {difference_unit}".rstrip())
             view_box = current_plot.getViewBox()
 
             def place_label(label, point, minimum):
