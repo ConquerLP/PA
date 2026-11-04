@@ -37,6 +37,10 @@ class PolynomialPiece:
     poly_y: Polynomial
     poly_dy: Polynomial
     poly_ddy: Polynomial
+    poly_n: Polynomial
+    poly_q: Polynomial
+    poly_r: Polynomial
+    poly_h: Polynomial
     length: float
 
     def __init__(self, poly_x: Polynomial, poly_y: Polynomial, length: float):
@@ -47,8 +51,21 @@ class PolynomialPiece:
         self.poly_ddx = self.poly_dx.deriv()
         self.poly_dy = self.poly_y.deriv()
         self.poly_ddy = self.poly_dy.deriv()
+        self.poly_n = (
+            self.poly_dx * self.poly_ddy
+            - self.poly_dy * self.poly_ddx
+        )
+        self.poly_q = self.poly_dx**2 + self.poly_dy**2
+        self.poly_r = (
+            self.poly_n.deriv() * self.poly_q
+            - self.poly_n * self.poly_q.deriv()
+        )
+        self.poly_h = (
+            self.poly_r.deriv() * self.poly_q 
+            - 2 * self.poly_r * self.poly_q.deriv()
+        )
 
-    def first_extrema(self, selector: string) -> tuple[float, float]:
+    def first_extrema(self, selector: str) -> tuple[float, float]:
         if selector == "x":
             poly = self.poly_x
             poly_d = self.poly_dx
@@ -64,13 +81,20 @@ class PolynomialPiece:
                 values.append(poly_d(u_candidate))
         return min(values), max(values)
 
-    def second_extrema(self, selector: string) -> tuple[float, float]:
+    def second_extrema(self, selector: str) -> tuple[float, float]:
         if selector == "x":
             poly_dd = self.poly_dx
         else:
             poly_dd = self.poly_dy
         values = [poly_dd(0.0), poly_dd(self.length)]
         return min(values), max(values)
+
+
+    def first_extrema(self) -> tuple[float, float]:
+        1
+
+
+
 
 import scipy as sp
 
