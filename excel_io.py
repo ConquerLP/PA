@@ -30,7 +30,7 @@ def load_path(filename) -> tuple[np.ndarray, float]:
         sheet = workbook.active
         if sheet is None:
             raise ValueError("The workbook has no active worksheet.")
-        segments = []
+        polynomial_pieces = []
         total_length = None
         for row_number, row in enumerate(
             sheet.iter_rows(min_row=2, max_col=9, values_only=True), start=2
@@ -42,13 +42,13 @@ def load_path(filename) -> tuple[np.ndarray, float]:
             if row[0] is not None and all(value is None for value in row[1:]):
                 total_length = _number(row[0], f"Row {row_number}, column A")
                 continue
-            segments.append([
+            polynomial_pieces.append([
                 _number(value, f"Row {row_number}, column {chr(65 + index)}")
                 for index, value in enumerate(row)
             ])
         if total_length is None:
-            raise ValueError("Missing total length row in column A after the segment rows.")
-        return np.asarray(segments, dtype=np.float64).reshape(-1, 9), total_length
+            raise ValueError("Missing total length row in column A after the polynomial pieces rows.")
+        return np.asarray(polynomial_pieces, dtype=np.float64).reshape(-1, 9), total_length
     except (BadZipFile, InvalidFileException, ParseError, KeyError) as error:
         raise ValueError("Cannot read the workbook. Expected a valid Excel .xlsx file.") from error
     finally:
@@ -56,10 +56,10 @@ def load_path(filename) -> tuple[np.ndarray, float]:
             workbook.close()
 
 
-def save_path(filename, segments, total_length) -> None:
-    segments = np.asarray(segments)
-    if segments.ndim != 2 or segments.shape[1] != 9:
-        raise ValueError("Segments must be a two-dimensional array with nine columns.")
+def save_path(filename, polynomial_pieces, total_length) -> None:
+    polynomial_pieces = np.asarray(polynomial_pieces)
+    if polynomial_pieces.ndim != 2 or polynomial_pieces.shape[1] != 9:
+        raise ValueError("polynomial_pieces must be a two-dimensional array with nine columns.")
     total_length = _number(total_length, "Total length")
     filename = Path(filename)
     filename.parent.mkdir(parents=True, exist_ok=True)
@@ -68,9 +68,9 @@ def save_path(filename, segments, total_length) -> None:
         sheet = workbook.active
         sheet.title = "Path data"
         sheet.append(COLUMNS)
-        for index, row in enumerate(segments):
+        for index, row in enumerate(polynomial_pieces):
             sheet.append([
-                _number(value, f"Segment {index + 1}, column {COLUMNS[column]}")
+                _number(value, f"Polynomial Piece {index + 1}, column {COLUMNS[column]}")
                 for column, value in enumerate(row)
             ])
         sheet.append([total_length])

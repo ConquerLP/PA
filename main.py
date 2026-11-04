@@ -4,11 +4,11 @@ import sys
 
 from excel_io import load_path, save_path
 
-from roboMath import test
+from roboMath import calculate_path
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read and export path data from Excel.")
-    parser.add_argument("-i", "inputfile", type=Path, help="Input Excel file/path")
+    parser.add_argument("inputfile", type=Path, help="Input Excel file/path")
     parser.add_argument(
         "-o", "--output", type=Path, default=Path("ouput.xlsx"),
         help="Output Excel file/path (default: ouput.xlsx)",
@@ -25,7 +25,7 @@ def main() -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 1
         
-    test()
+    
     return 0
 
 
