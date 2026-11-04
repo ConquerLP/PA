@@ -24,7 +24,7 @@ def main() -> int:
     except (ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
-        
+    calculate_path(segments, total_length)    
     
     return 0
 
