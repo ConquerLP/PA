@@ -9,7 +9,11 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 
 COLUMNS = ("sb", "a_x", "b_x", "c_x", "d_x", "a_y", "b_y", "c_y", "d_y")
-
+OUTPUT_COLUMNS = (
+    "tb[s]", "coeff_a_x", "coeff_b_x", "coeff_c_x", "coeff_d_x", 
+    "coeff_a_y", "coeff_b_y", "coeff_c_y", "coeff_d_y",
+    "coeff_a_alpha", "coeff_b_alpha", "coeff_c_alpha", "coeff_d_alpha",
+)
 
 def _number(value, location: str) -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
@@ -21,7 +25,6 @@ def _number(value, location: str) -> float:
     if not np.isfinite(result):
         raise ValueError(f"{location}: expected a finite number.")
     return result
-
 
 def load_path(filename) -> tuple[np.ndarray, float]:
     workbook = None
@@ -55,25 +58,26 @@ def load_path(filename) -> tuple[np.ndarray, float]:
         if workbook is not None:
             workbook.close()
 
-
-def save_path(filename, polynomial_pieces, total_length) -> None:
+def save_path(filename, polynomial_pieces, total_time, optimal_velocity) -> None:
     polynomial_pieces = np.asarray(polynomial_pieces)
-    if polynomial_pieces.ndim != 2 or polynomial_pieces.shape[1] != 9:
-        raise ValueError("polynomial_pieces must be a two-dimensional array with nine columns.")
-    total_length = _number(total_length, "Total length")
+    if polynomial_pieces.ndim != 2 or polynomial_pieces.shape[1] != len(OUTPUT_COLUMNS):
+        raise ValueError("polynomial_pieces must be a two-dimensional array with 13 columns.")
+    total_time = _number(total_time, "Total time")
+    optimal_velocity = _number(optimal_velocity, "Optimal velocity")
     filename = Path(filename)
     filename.parent.mkdir(parents=True, exist_ok=True)
     workbook = openpyxl.Workbook()
     try:
         sheet = workbook.active
         sheet.title = "Path data"
-        sheet.append(COLUMNS)
+        sheet.append((*OUTPUT_COLUMNS, "v_max"))
         for index, row in enumerate(polynomial_pieces):
-            sheet.append([
-                _number(value, f"Polynomial Piece {index + 1}, column {COLUMNS[column]}")
+            values = [
+                _number(value, f"Polynomial Piece {index + 1}, column {OUTPUT_COLUMNS[column]}")
                 for column, value in enumerate(row)
-            ])
-        sheet.append([total_length])
+            ]
+            sheet.append([*values, optimal_velocity])
+        sheet.append([total_time])
         for row in sheet.iter_rows(min_row=2):
             for cell in row:
                 if cell.value is not None:

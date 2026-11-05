@@ -20,11 +20,11 @@ def main() -> int:
         ):
             raise ValueError("Input and output files must be different.")
         segments, total_length = load_path(args.inputfile)
-        save_path(args.output, segments, total_length)
+        values, total_time, optimal_velocity = calculate_path(segments, total_length)
+        save_path(args.output, values, total_time, optimal_velocity)
     except (ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
-    calculate_path(segments, total_length)    
     
     return 0
 
