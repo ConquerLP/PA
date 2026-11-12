@@ -299,7 +299,8 @@ def remove_offset(input_polynomial_pieces: np.ndarray, total_length: float):
     lengths = np.diff(boundaries)   
     return lengths[2:-2]
 
-def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece], optimal_velocity: float):
+def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece], 
+                                         optimal_velocity: float) -> tuple[list[float], float, float]:
     timed_polynomial_pieces = []
     timed_polynomial_x = []
     timed_polynomial_y = []
@@ -332,7 +333,11 @@ def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha
         last_time = time
     return coef, last_time, optimal_velocity
 
-def calculate_path_variant_2():
+def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece], 
+                                         optimal_velocity: float) -> tuple[list[float], float, float]:
+
+    
+    
     return 1
 
 def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
