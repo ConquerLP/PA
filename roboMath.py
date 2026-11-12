@@ -278,12 +278,10 @@ def calculate_alpha_spline(pieces: list[TimedPolynomialPiece]) -> None:
     dy = last.poly_y.deriv()
     angles.append(math.atan2(dy(last.duration), dx(last.duration)))
     angles = np.unwrap(angles)
-    omega_start = calculate_angular_velocity(pieces[0], 0.0)
-    omega_end = calculate_angular_velocity(last, last.duration)
     spline = CubicSpline(
         durations,
         angles,
-        bc_type=((1, omega_start), (1, omega_end)),
+        bc_type="natural",
         extrapolate=False
     )
     for i, piece in enumerate(pieces):
@@ -291,12 +289,3 @@ def calculate_alpha_spline(pieces: list[TimedPolynomialPiece]) -> None:
         numpy_coefficients = scipy_coefficients[::-1]
         piece.poly_alpha = Polynomial(numpy_coefficients)
 
-def calculate_angular_velocity(piece: TimedPolynomialPiece, time: float) -> float:
-    dx = piece.poly_x.deriv()
-    ddx = piece.poly_x.deriv(2)
-    dy = piece.poly_y.deriv()
-    ddy = piece.poly_y.deriv(2)
-    return (
-        (dx(time) * ddy(time) - dy(time) * ddx(time)) /
-        (dx(time) ** 2 + dy(time) ** 2)
-    )

@@ -1,0 +1,425 @@
+import numpy as np
+import math
+
+from numpy.polynomial import Polynomial
+
+from dataclasses import dataclass
+from numpy.polynomial import Polynomial
+
+import portion as P
+
+from scipy.interpolate import CubicSpline
+
+from abc import ABC, abstractmethod
+
+from enum import IntFlag
+
+class CalculationFlags(IntFlag):
+    ALPHA_SPLINES_FIRST = 0b0001  
+    ALPHA_SPLINES_AFTER = 0b0010  
+    VARIANT_1 = 0b0100  
+    VARIANT_2 = 0b1000  
+    INVALID = 0b0000
+
+def string_to_CalculationFlags(variant: str, alpha: str):
+    flags: CalculationFlags = CalculationFlags.INVALID
+    if(variant.casefold() == "variant1"):
+        flags |= CalculationFlags.VARIANT_1
+    elif(variant.casefold() == "variant2"):
+        flags |= CalculationFlags.VARIANT_2
+    else:
+        return CalculationFlags.INVALID
+    if(alpha.casefold() == "before"):
+        flags |= CalculationFlags.ALPHA_SPLINES_FIRST
+    elif(alpha.casefold() == "after"):
+        flags |= CalculationFlags.ALPHA_SPLINES_AFTER
+    else:
+        return CalculationFlags.INVALID    
+    return flags
+
+class AbstractPolynomialPiece(ABC):
+
+    length: float
+
+    def __init__(self, length: float):
+        self.length = length
+
+    @abstractmethod
+    def first_extrema_x(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def first_extrema_y(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def first_extrema_alpha(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def second_extrema_x(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def second_extrema_y(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def second_extrema_alpha(self) -> tuple[float, float]:
+        pass
+
+    @abstractmethod
+    def calculate_velocity_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        pass
+
+    @abstractmethod
+    def calculate_acceleration_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        pass
+
+    def _filter_out_complex_roots(self, roots, freshold: float = 1e-9):
+        real_roots = []
+        for root in roots:
+            if abs(root.imag) < freshold:
+                real_roots.append(float(root.real))
+        return real_roots
+
+    def _evaluate_interval(self, lower_limit, upper_limit, value) -> P.Interval:
+        if value > 0:
+            interval = P.closed(lower_limit / value, upper_limit / value)
+        elif value < 0:
+            interval = P.closed(upper_limit / value, lower_limit / value)
+        else:
+            if lower_limit <= 0 <= upper_limit:
+                interval = P.open(-P.inf, P.inf)
+            else:
+                interval = P.empty()
+        return interval
+
+class Variant_1_Alpha_After_PolynomialPiece(AbstractPolynomialPiece):
+
+    poly_x: Polynomial
+    poly_dx: Polynomial
+    poly_ddx: Polynomial
+    poly_y: Polynomial
+    poly_dy: Polynomial
+    poly_ddy: Polynomial
+    poly_n: Polynomial
+    poly_q: Polynomial
+    poly_r: Polynomial
+    poly_h: Polynomial
+
+    def __init__(self, poly_x: Polynomial, poly_y: Polynomial, length: float):
+        super().__init__(length)
+        self.poly_x = poly_x
+        self.poly_y = poly_y
+        self.poly_dx = self.poly_x.deriv()
+        self.poly_ddx = self.poly_dx.deriv()
+        self.poly_dy = self.poly_y.deriv()
+        self.poly_ddy = self.poly_dy.deriv()
+        self.poly_n = (
+            self.poly_dx * self.poly_ddy
+            - self.poly_dy * self.poly_ddx
+        )
+        self.poly_q = self.poly_dx**2 + self.poly_dy**2
+        self.poly_r = (
+            self.poly_n.deriv() * self.poly_q
+            - self.poly_n * self.poly_q.deriv()
+        )
+        self.poly_h = (
+            self.poly_r.deriv() * self.poly_q 
+            - 2 * self.poly_r * self.poly_q.deriv()
+        )
+    
+    def first_extrema_x(self) -> tuple[float, float]:
+        poly = self.poly_x
+        poly_d = self.poly_dx
+        values = [poly_d(0.0), poly_d(self.length)]
+        c = poly.coef[2]
+        d = poly.coef[3]
+        if d != 0.0:
+            u_candidate = -c / (3.0 * d)
+            if 0.0 < u_candidate < self.length:
+                values.append(poly_d(u_candidate))
+        return min(values), max(values)
+
+    def first_extrema_y(self) -> tuple[float, float]:
+        poly = self.poly_y
+        poly_d = self.poly_dy
+        values = [poly_d(0.0), poly_d(self.length)]
+        c = poly.coef[2]
+        d = poly.coef[3]
+        if d != 0.0:
+            u_candidate = -c / (3.0 * d)
+            if 0.0 < u_candidate < self.length:
+                values.append(poly_d(u_candidate))
+        return min(values), max(values)
+
+    def first_extrema_alpha(self) -> tuple[float, float]:
+        values = [
+            self.poly_n(0.0) / self.poly_q(0.0),
+            self.poly_n(self.length) / self.poly_q(self.length),
+        ]
+        roots = super()._filter_out_complex_roots(self.poly_r.roots())
+        for root in roots:
+            u_candidate = float(root.real)
+            if 0.0 < u_candidate < self.length:
+                values.append(self.poly_n(u_candidate) / self.poly_q(u_candidate))
+        return min(values), max(values)
+
+    def second_extrema_x(self) -> tuple[float, float]:
+        poly_dd = self.poly_ddx
+        values = [poly_dd(0.0), poly_dd(self.length)]
+        return min(values), max(values)
+
+    def second_extrema_y(self) -> tuple[float, float]:
+        poly_dd = self.poly_ddy
+        values = [poly_dd(0.0), poly_dd(self.length)]
+        return min(values), max(values)
+
+    def second_extrema_alpha(self) -> tuple[float, float]:
+        values = [
+            self.poly_r(0.0) / self.poly_q(0.0) ** 2,
+            self.poly_r(self.length) / self.poly_q(self.length) ** 2,
+        ]
+        roots = super()._filter_out_complex_roots(self.poly_h.roots())
+        for root in roots:
+            u_candidate = float(root.real)
+            if 0.0 < u_candidate < self.length:
+                values.append(self.poly_r(u_candidate) / self.poly_q(u_candidate) ** 2)
+        return min(values), max(values)
+
+    def calculate_velocity_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        interval_min = self._evaluate_interval(lower_limit, upper_limit, derivative_min)
+        interval_max = self._evaluate_interval(lower_limit, upper_limit, derivative_max)
+        return P.closedopen(0, P.inf) & interval_min & interval_max
+
+    def calculate_acceleration_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        interval_min = self._evaluate_interval(lower_limit, upper_limit, derivative_min)
+        interval_max = self._evaluate_interval(lower_limit, upper_limit, derivative_max)
+        resulting_interval = P.closedopen(0, P.inf) & interval_min & interval_max
+        if resulting_interval.empty:
+            return P.empty()
+        else:
+            upper = P.inf if resulting_interval.upper == P.inf else math.sqrt(resulting_interval.upper)
+            return P.closed(math.sqrt(resulting_interval.lower), upper)
+
+
+class TimedPolynomialPiece:
+    poly_x: Polynomial
+    poly_y: Polynomial
+    poly_alpha: Polynomial
+    duration: float
+
+    def __init__(self, poly_x, poly_y, duration):
+        self.poly_x = poly_x
+        self.poly_y = poly_y
+        self.duration = duration
+
+    def get_coef(self) -> np.ndarray:
+        return np.concatenate([
+            self.poly_x.coef,
+            self.poly_y.coef,
+            self.poly_alpha.coef,
+        ])
+
+def calculate_path(input_polynomial_pieces: np.ndarray, 
+                   total_length: float,
+                   flags: CalculationFlags,
+                   path_velocity_max: float = 12.0 / 60.0,
+                   x_axis_velocity_min: float = -1.0,
+                   x_axis_velocity_max: float = 1.0,
+                   y_axis_velocity_min: float = -5.0 / 6.0,
+                   y_axis_velocity_max: float = 5.0 / 6.0,
+                   alpha_velocity_min: float = math.radians(-45600.0 / 60.0),
+                   alpha_velocity_max: float = math.radians(45600.0 / 60.0),
+                   x_axis_acceleration_min: float = -3.0,
+                   x_axis_acceleration_max: float = 3.0,
+                   y_axis_acceleration_min: float = -4.0,
+                   y_axis_acceleration_max: float = 4.0,
+                   alpha_axis_acceleration_min: float = math.radians(-8550.0),
+                   alpha_axis_acceleration_max: float = math.radians(8550.0)):
+    polynomial_pieces: list[AbstractPolynomialPiece] = make_polynomials(input_polynomial_pieces, total_length, flags)
+    optimal_velocity = calculate_intervals(polynomial_pieces, 
+                                           path_velocity_max, 
+                                           x_axis_velocity_min,
+                                           x_axis_velocity_max,
+                                           y_axis_velocity_min,
+                                           y_axis_velocity_max,
+                                           alpha_velocity_min,
+                                           alpha_velocity_max,
+                                           x_axis_acceleration_min,
+                                           x_axis_acceleration_max,
+                                           y_axis_acceleration_min,
+                                           y_axis_acceleration_max,
+                                           alpha_axis_acceleration_min,
+                                           alpha_axis_acceleration_max)
+    if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
+        return calculate_path_variant_1_alpha_after(polynomial_pieces, optimal_velocity)
+    elif(flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_1):
+        pass
+    elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
+        pass
+    else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
+            pass  
+
+    return 1, 2, 3
+
+def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, flags: CalculationFlags) -> list[AbstractPolynomialPiece]:
+    polynomials_x = []
+    polynomials_y = []
+    for input_piece in input_polynomial_pieces:
+        polynomials_x.append(Polynomial(input_piece[1:5]))
+        polynomials_y.append(Polynomial(input_piece[5:9]))
+    polynomials_x = polynomials_x[2:-2]
+    polynomials_y = polynomials_y[2:-2]
+    lengths = remove_offset(input_polynomial_pieces, total_length)
+    polynomial_pieces: list[AbstractPolynomialPiece] = []
+    for i in range(len(polynomials_x)):
+        if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
+            polynomial_piece = Variant_1_Alpha_After_PolynomialPiece(
+                poly_x = polynomials_x[i],
+                poly_y = polynomials_y[i],
+                length = lengths[i]
+            )
+        elif(flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_1):
+            pass
+        elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
+            pass
+        else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
+            pass
+        polynomial_pieces.append(polynomial_piece)
+    return polynomial_pieces
+
+def remove_offset(input_polynomial_pieces: np.ndarray, total_length: float):
+    boundaries = np.append(input_polynomial_pieces[:, 0], total_length)
+    lengths = np.diff(boundaries)   
+    return lengths[2:-2]
+
+def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece], optimal_velocity: float):
+    timed_polynomial_pieces = []
+    timed_polynomial_x = []
+    timed_polynomial_y = []
+    times = []
+    for polynomial_piece in polynomial_pieces:
+        a_x = polynomial_piece.poly_x.coef[0]
+        b_x = polynomial_piece.poly_x.coef[1] * optimal_velocity
+        c_x = polynomial_piece.poly_x.coef[2] * optimal_velocity ** 2
+        d_x = polynomial_piece.poly_x.coef[3] * optimal_velocity ** 3
+        a_y = polynomial_piece.poly_y.coef[0]
+        b_y = polynomial_piece.poly_y.coef[1] * optimal_velocity
+        c_y = polynomial_piece.poly_y.coef[2] * optimal_velocity ** 2
+        d_y = polynomial_piece.poly_y.coef[3] * optimal_velocity ** 3
+        poly_x = Polynomial([a_x, b_x, c_x, d_x])
+        poly_y = Polynomial([a_y, b_y, c_y, d_y])
+        time = polynomial_piece.length / optimal_velocity
+        times.append(time)
+        timed_polynomial_x.append(poly_x)
+        timed_polynomial_y.append(poly_y)
+        timed_polynomial_pieces.append(
+            TimedPolynomialPiece(poly_x, poly_y, time)
+        )
+    coef = []
+    last_time = 0.0
+    for i, spline in enumerate(make_alpha_splines(timed_polynomial_x, timed_polynomial_y, times)):
+        timed_polynomial_pieces[i].poly_alpha = spline
+        row = np.concatenate(([last_time], timed_polynomial_pieces[i].get_coef()))
+        coef.append(row)
+        time = timed_polynomial_pieces[i].duration + last_time
+        last_time = time
+    return coef, last_time, optimal_velocity
+
+def calculate_path_variant_2():
+    return 1
+
+def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
+                        path_velocity_max: float,
+                        x_axis_velocity_min: float,
+                        x_axis_velocity_max: float,
+                        y_axis_velocity_min: float,
+                        y_axis_velocity_max: float,
+                        alpha_velocity_min: float,
+                        alpha_velocity_max: float,
+                        x_axis_acceleration_min: float,
+                        x_axis_acceleration_max: float,
+                        y_axis_acceleration_min: float,
+                        y_axis_acceleration_max: float,
+                        alpha_axis_acceleration_min: float,
+                        alpha_axis_acceleration_max: float) -> float:
+    final_interval = P.closed(0, path_velocity_max)
+    for polynomial_piece in polynomial_pieces:
+        velocity_x_min, velocity_x_max = polynomial_piece.first_extrema_x()
+        acceleration_x_min, acceleration_x_max = polynomial_piece.second_extrema_x()
+        velocity_y_min, velocity_y_max = polynomial_piece.first_extrema_y()
+        acceleration_y_min, acceleration_y_max = polynomial_piece.second_extrema_y()
+        velocity_alpha_min, velocity_alpha_max = polynomial_piece.first_extrema_alpha()
+        acceleration_alpha_min, acceleration_alpha_max = polynomial_piece.second_extrema_alpha()
+        velocity_x_interval = polynomial_piece.calculate_velocity_interval(x_axis_velocity_min, 
+                                                                               x_axis_velocity_max, 
+                                                                               velocity_x_min, 
+                                                                               velocity_x_max)
+        acceleration_x_interval = polynomial_piece.calculate_acceleration_interval(x_axis_acceleration_min, 
+                                                                                       x_axis_acceleration_max, 
+                                                                                       acceleration_x_min, 
+                                                                                       acceleration_x_max)
+        velocity_y_interval = polynomial_piece.calculate_velocity_interval(y_axis_velocity_min, 
+                                                                               y_axis_velocity_max, 
+                                                                               velocity_y_min, velocity_y_max)
+        acceleration_y_interval = polynomial_piece.calculate_acceleration_interval(y_axis_acceleration_min, 
+                                                                                       y_axis_acceleration_max, 
+                                                                                       acceleration_y_min, 
+                                                                                       acceleration_y_max)
+        velocity_alpha_interval = polynomial_piece.calculate_velocity_interval(alpha_velocity_min, 
+                                                                                   alpha_velocity_max, 
+                                                                                   velocity_alpha_min, 
+                                                                                   velocity_alpha_max)
+        acceleration_alpha_interval = polynomial_piece.calculate_acceleration_interval(alpha_axis_acceleration_min, 
+                                                                                           alpha_axis_acceleration_max, 
+                                                                                           acceleration_alpha_min, 
+                                                                                           acceleration_alpha_max)        
+        piece_interval = (
+            velocity_x_interval
+            & acceleration_x_interval
+            & velocity_y_interval
+            & acceleration_y_interval
+            & velocity_alpha_interval
+            & acceleration_alpha_interval
+        )
+        final_interval = final_interval & piece_interval
+    if final_interval.empty or final_interval.upper <= 0:
+        optimal_velocity = 0.0
+    else:
+        optimal_velocity = final_interval.upper
+    return optimal_velocity
+
+def make_alpha_splines(poly_x: list[Polynomial], poly_y: list[Polynomial], interpolation_point: list[float]) -> list[Polynomial]:
+    piece_times = []
+    angles = []
+    for i in range(len(poly_x)):
+        piece_times.append(interpolation_point[i])
+        dx = poly_x[i].deriv()
+        dy = poly_y[i].deriv()
+        angles.append(math.atan2(dy(0.0), dx(0.0)))
+    interpolation_points = np.concatenate([
+        [0.0], np.cumsum(piece_times)
+    ])
+    last_dx = poly_x[-1].deriv()
+    last_dy = poly_y[-1].deriv()
+    angles.append(math.atan2(last_dy(0.0), last_dx(0.0)))
+    angles = np.unwrap(angles)
+    spline = CubicSpline(
+        interpolation_points,
+        angles,
+        bc_type="natural",
+        extrapolate=False
+    )
+    spline_polynomials = []
+    for i in range(len(poly_x)):
+        scipy_coefficients = spline.c[:, i]
+        numpy_coefficients = scipy_coefficients[::-1]
+        spline_polynomials.append(Polynomial(numpy_coefficients))
+    return spline_polynomials
+
