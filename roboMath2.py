@@ -620,7 +620,6 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         last_time = time
     return coef, last_time, optimal_velocity    
 
-
 def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece], optimal_velocity: float) -> tuple[list[np.ndarray], float, float]:
     times = [0.0]
     positions_x = []
