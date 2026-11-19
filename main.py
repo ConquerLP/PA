@@ -1,11 +1,26 @@
-﻿import argparse
+import argparse
 from pathlib import Path
 import sys
+
+import numpy as np
+from scipy.interpolate import PPoly
 
 from excel_io import load_path, save_path
 
 from roboMath2 import calculate_path
 from roboMath2 import string_to_CalculationFlags
+
+def prepare_plot_splines(values, total_time):
+    rows = np.asarray(values, dtype=float)
+    segment_times = np.append(rows[:, 0], total_time)
+    splines = {}
+    for axis, start in (("x", 1), ("y", 5), ("alpha", 9)):
+        # Excel stores coefficients in ascending order. PPoly expects descending order.
+        coefficients = rows[:, start:start + 4][:, ::-1].T
+        position = PPoly(coefficients, segment_times, extrapolate=False)
+        splines[axis] = (position, position.derivative(), position.derivative(2))
+    return splines, segment_times
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read and export path data from Excel.")
@@ -33,6 +48,10 @@ def main() -> int:
         flags = string_to_CalculationFlags(args.variant, args.alpha)
         values, total_time, optimal_velocity = calculate_path(segments, total_length, flags)
         save_path(args.output, values, total_time, optimal_velocity)
+        from plotter import show_plots
+
+        splines, segment_times = prepare_plot_splines(values, total_time)
+        show_plots(splines, segment_times, optimal_velocity)
     except (ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
