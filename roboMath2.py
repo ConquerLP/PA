@@ -14,6 +14,8 @@ from abc import ABC, abstractmethod
 
 from enum import IntFlag
 
+from scipy.integrate import quad
+
 class CalculationFlags(IntFlag):
     ALPHA_SPLINES_FIRST = 0b0001  
     ALPHA_SPLINES_AFTER = 0b0010  
@@ -501,8 +503,7 @@ def calculate_path(input_polynomial_pieces: np.ndarray,
     elif(flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_1):
         return calculate_path_variant_1_alpha_before(polynomial_pieces, optimal_velocity)
     elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
-
-        pass
+        return calculate_path_variant_2_alpha_after(polynomial_pieces, optimal_velocity)
     else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
         pass  
 
@@ -537,7 +538,13 @@ def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, f
             )
             polynomial_pieces.append(polynomial_piece)
     elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
-        pass
+        for i in range(len(polynomials_x)):
+            polynomial_piece = Variant_2_Alpha_After_PolynomialPiece(
+                poly_x = polynomials_x[i],
+                poly_y = polynomials_y[i],
+                length = lengths[i]
+            )
+            polynomial_pieces.append(polynomial_piece)
     else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
         pass
     return polynomial_pieces
@@ -613,9 +620,65 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         last_time = time
     return coef, last_time, optimal_velocity    
 
-def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece], 
-                                         optimal_velocity: float) -> tuple[list[float], float, float]:
-    pass
+
+def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece], optimal_velocity: float) -> tuple[list[np.ndarray], float, float]:
+    times = [0.0]
+    positions_x = []
+    positions_y = []
+    for piece in polynomial_pieces:
+        dx = piece.poly_dx
+        dy = piece.poly_dy
+        def g(u):
+            return math.hypot(dx(u), dy(u))
+        arc_length, _ = quad(g, 0.0, piece.length)
+        duration = arc_length / optimal_velocity
+        times.append(times[-1] + duration)
+        positions_x.append(piece.poly_x(0.0))
+        positions_y.append(piece.poly_y(0.0))
+    last_piece = polynomial_pieces[-1]
+    positions_x.append(last_piece.poly_x(last_piece.length))
+    positions_y.append(last_piece.poly_y(last_piece.length))
+    times = np.asarray(times)
+    positions_x = np.asarray(positions_x)
+    positions_y = np.asarray(positions_y)
+    first_piece = polynomial_pieces[0]
+    dx_start = first_piece.poly_dx(0.0)
+    dy_start = first_piece.poly_dy(0.0)
+    g_start = math.hypot(dx_start, dy_start)
+    dx_end = last_piece.poly_dx(last_piece.length)
+    dy_end = last_piece.poly_dy(last_piece.length)
+    g_end = math.hypot(dx_end, dy_end)
+    vx_start = optimal_velocity * dx_start / g_start
+    vy_start = optimal_velocity * dy_start / g_start
+    vx_end = optimal_velocity * dx_end / g_end
+    vy_end = optimal_velocity * dy_end / g_end
+    timed_polynomial_x = make_splines(
+        times, positions_x, vx_start, vx_end
+    )
+    timed_polynomial_y = make_splines(
+        times, positions_y, vy_start, vy_end
+    )
+    durations = np.diff(times)
+    timed_polynomial_alpha = make_alpha_splines(
+        timed_polynomial_x,
+        timed_polynomial_y,
+        durations
+    )
+    coef = []
+    for i in range(len(durations)):
+        timed_piece = TimedPolynomialPiece(
+            timed_polynomial_x[i],
+            timed_polynomial_y[i],
+            durations[i],
+            timed_polynomial_alpha[i]
+        )
+        row = np.concatenate((
+            [times[i]],
+            timed_piece.get_coef()
+        ))
+        coef.append(row)
+    return coef, times[-1], optimal_velocity
+
 
 def calculate_path_variant_2_alpha_before(polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece], 
                                          optimal_velocity: float) -> tuple[list[float], float, float]:
@@ -710,5 +773,18 @@ def make_alpha_splines(poly_x: list[Polynomial], poly_y: list[Polynomial], inter
         spline_polynomials.append(Polynomial(numpy_coefficients))
     return spline_polynomials
 
-def make_splines(poly_x: list[Polynomial], poly_y: list[Polynomial], interpolation_point: list[float]) -> list[Polynomial]:
-    pass
+def make_splines(times: np.ndarray, values: np.ndarray, derivative_start: float, derivative_end: float) -> list[Polynomial]:
+    spline = CubicSpline(
+        times,
+        values,
+        bc_type=(
+            (1, derivative_start),
+            (1, derivative_end)
+        ),
+        extrapolate=False
+    )
+    spline_polynomials = []
+    for i in range(len(times) - 1):
+        coefficients = spline.c[:, i][::-1]
+        spline_polynomials.append(Polynomial(coefficients))
+    return spline_polynomials
