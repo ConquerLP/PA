@@ -4,6 +4,8 @@ import math
 from numpy.polynomial import Polynomial
 
 from dataclasses import dataclass
+from dataclasses import replace
+
 from numpy.polynomial import Polynomial
 
 import portion as P
@@ -38,6 +40,23 @@ def string_to_CalculationFlags(variant: str, alpha: str):
     else:
         return CalculationFlags.INVALID    
     return flags
+
+@dataclass
+class PathLimits:
+    path_velocity_max: float
+    x_axis_velocity_min: float
+    x_axis_velocity_max: float
+    y_axis_velocity_min: float
+    y_axis_velocity_max: float
+    alpha_velocity_min: float
+    alpha_velocity_max: float
+    x_axis_acceleration_min: float
+    x_axis_acceleration_max: float
+    y_axis_acceleration_min: float
+    y_axis_acceleration_max: float
+    alpha_axis_acceleration_min: float
+    alpha_axis_acceleration_max: float
+
 
 class AbstractPolynomialPiece(ABC):
 
@@ -539,6 +558,34 @@ class Rechecker_PolynomialPiece(AbstractPolynomialPiece):
             upper = P.inf if resulting_interval.upper == P.inf else math.sqrt(resulting_interval.upper)
             return P.closed(math.sqrt(resulting_interval.lower), upper)
 
+    def rescale_time(self, factor: float) -> TimedPolynomialPiece:
+        if factor <= 0.0:
+            raise ValueError("Time factor must be positive.")
+        powers = factor ** np.arange(4)
+        return TimedPolynomialPiece(
+            poly_x=Polynomial(self.poly_x.coef * powers),
+            poly_y=Polynomial(self.poly_y.coef * powers),
+            poly_alpha=Polynomial(self.poly_alpha.coef * powers),
+            duration=self.length / factor,
+        )
+
+def calculate_path_limit_scale(rechecked_polynomial_pieces: list[Rechecker_PolynomialPiece], path_velocity_max: float,) -> float:
+    max_speed_squared = 0.0
+    for piece in rechecked_polynomial_pieces:
+        speed_squared = piece.poly_dx**2 + piece.poly_dy**2
+        candidates = [0.0, piece.length]
+        for root in speed_squared.deriv().roots():
+            if abs(root.imag) < 1e-9 and 0.0 < root.real < piece.length:
+                candidates.append(float(root.real))
+        max_speed_squared = max(
+            max_speed_squared, max(speed_squared(t) for t in candidates)
+        )
+
+    max_speed = math.sqrt(max_speed_squared)
+    if max_speed == 0.0:
+        return 1.0
+    return min(1.0, path_velocity_max / max_speed)    
+
 class TimedPolynomialPiece:
     poly_x: Polynomial
     poly_y: Polynomial
@@ -578,26 +625,28 @@ def calculate_path(input_polynomial_pieces: np.ndarray,
                    alpha_axis_acceleration_min: float = math.radians(-8550.0),
                    alpha_axis_acceleration_max: float = math.radians(8550.0)):
     polynomial_pieces: list[AbstractPolynomialPiece] = make_polynomials(input_polynomial_pieces, total_length, flags)
-    optimal_velocity = calculate_intervals(polynomial_pieces, 
-                                           path_velocity_max, 
-                                           x_axis_velocity_min,
-                                           x_axis_velocity_max,
-                                           y_axis_velocity_min,
-                                           y_axis_velocity_max,
-                                           alpha_velocity_min,
-                                           alpha_velocity_max,
-                                           x_axis_acceleration_min,
-                                           x_axis_acceleration_max,
-                                           y_axis_acceleration_min,
-                                           y_axis_acceleration_max,
-                                           alpha_axis_acceleration_min,
-                                           alpha_axis_acceleration_max)
+    limits = PathLimits(
+        path_velocity_max=path_velocity_max,
+        x_axis_velocity_min=x_axis_velocity_min,
+        x_axis_velocity_max=x_axis_velocity_max,
+        y_axis_velocity_min=y_axis_velocity_min,
+        y_axis_velocity_max=y_axis_velocity_max,
+        alpha_velocity_min=alpha_velocity_min,
+        alpha_velocity_max=alpha_velocity_max,
+        x_axis_acceleration_min=x_axis_acceleration_min,
+        x_axis_acceleration_max=x_axis_acceleration_max,
+        y_axis_acceleration_min=y_axis_acceleration_min,
+        y_axis_acceleration_max=y_axis_acceleration_max,
+        alpha_axis_acceleration_min=alpha_axis_acceleration_min,
+        alpha_axis_acceleration_max=alpha_axis_acceleration_max,
+    )
+    optimal_velocity = calculate_intervals(polynomial_pieces, limits)
     if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
         return calculate_path_variant_1_alpha_after(polynomial_pieces, optimal_velocity)
     elif(flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_1):
-        return calculate_path_variant_1_alpha_before(polynomial_pieces, optimal_velocity)
+        return calculate_path_variant_1_alpha_before(polynomial_pieces, optimal_velocity, limits)
     elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
-        return calculate_path_variant_2_alpha_after(polynomial_pieces, optimal_velocity)
+        return calculate_path_variant_2_alpha_after(polynomial_pieces, optimal_velocity, limits)
     else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
         pass  
 
@@ -681,8 +730,8 @@ def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha
     return coef, last_time, optimal_velocity
 
 def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece], 
-                                         optimal_velocity: float) -> tuple[list[float], float, float]:
-    timed_polynomial_pieces = []    
+                                         optimal_velocity: float, limits: PathLimits) -> tuple[list[float], float, float]:
+    rechecked_PolynomialPieces = []
     for polynomial_piece in polynomial_pieces:
         a_x = polynomial_piece.poly_x.coef[0]
         b_x = polynomial_piece.poly_x.coef[1] * optimal_velocity
@@ -700,13 +749,15 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         poly_y = Polynomial([a_y, b_y, c_y, d_y])
         poly_alpha = Polynomial([a_alpha, b_alpha, c_alpha, d_alpha])
         time = polynomial_piece.length / optimal_velocity
-        timed_polynomial_pieces.append(
-            TimedPolynomialPiece(poly_x, poly_y, time, poly_alpha)
-        )
-    
-
-
-
+        timed_polynomial_piece = TimedPolynomialPiece(poly_x, poly_y, time, poly_alpha)
+        rechecked_PolynomialPieces.append(timed_polynomial_piece.make_Rechecker_PolynomialPiece())
+    scaled_path_velocity_max = calculate_path_limit_scale(rechecked_PolynomialPieces, limits.path_velocity_max)
+    recheck_limits = replace(limits, path_velocity_max=scaled_path_velocity_max)
+    optimal_velocity_factor = calculate_intervals(rechecked_PolynomialPieces, recheck_limits)
+    timed_polynomial_pieces = []
+    for i in range(len(rechecked_PolynomialPieces)):
+        timed_polynomial_piece = rechecked_PolynomialPieces[i].rescale_time(optimal_velocity_factor)
+        timed_polynomial_pieces.append(timed_polynomial_piece)
     coef = []
     last_time = 0.0
     for i in range(len(polynomial_pieces)):
@@ -714,9 +765,13 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         coef.append(row)
         time = timed_polynomial_pieces[i].duration + last_time
         last_time = time
-    return coef, last_time, optimal_velocity    
+    return coef, last_time, optimal_velocity * optimal_velocity_factor    
 
-def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece], optimal_velocity: float) -> tuple[list[np.ndarray], float, float]:
+def calculate_path_variant_2_alpha_after(
+    polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece],
+    optimal_velocity: float,
+    limits: PathLimits,
+) -> tuple[list[np.ndarray], float, float]:
     times = [0.0]
     positions_x = []
     positions_y = []
@@ -759,36 +814,33 @@ def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha
         timed_polynomial_y,
         durations
     )
-    coef = []
+    rechecked_polynomial_pieces = []
     for i in range(len(durations)):
         timed_piece = TimedPolynomialPiece(
             timed_polynomial_x[i],
             timed_polynomial_y[i],
             durations[i],
-            timed_polynomial_alpha[i]
+            timed_polynomial_alpha[i],
         )
-        row = np.concatenate((
-            [times[i]],
-            timed_piece.get_coef()
-        ))
-        coef.append(row)
-    return coef, times[-1], optimal_velocity
+        rechecked_polynomial_pieces.append(timed_piece.make_Rechecker_PolynomialPiece())
+    scaled_path_velocity_max = calculate_path_limit_scale(
+        rechecked_polynomial_pieces, limits.path_velocity_max
+    )
+    recheck_limits = replace(limits, path_velocity_max=scaled_path_velocity_max)
+    optimal_velocity_factor = calculate_intervals(rechecked_polynomial_pieces, recheck_limits)
+    coef = []
+    last_time = 0.0
+    for piece in rechecked_polynomial_pieces:
+        timed_piece = piece.rescale_time(optimal_velocity_factor)
+        coef.append(np.concatenate(([last_time], timed_piece.get_coef())))
+        last_time += timed_piece.duration
+    return coef, last_time, optimal_velocity * optimal_velocity_factor
 
-def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
-                        path_velocity_max: float,
-                        x_axis_velocity_min: float,
-                        x_axis_velocity_max: float,
-                        y_axis_velocity_min: float,
-                        y_axis_velocity_max: float,
-                        alpha_velocity_min: float,
-                        alpha_velocity_max: float,
-                        x_axis_acceleration_min: float,
-                        x_axis_acceleration_max: float,
-                        y_axis_acceleration_min: float,
-                        y_axis_acceleration_max: float,
-                        alpha_axis_acceleration_min: float,
-                        alpha_axis_acceleration_max: float) -> float:
-    final_interval = P.closed(0, path_velocity_max)
+def calculate_intervals(
+    polynomial_pieces: list[AbstractPolynomialPiece],
+    limits: PathLimits,
+) -> float:
+    final_interval = P.closed(0, limits.path_velocity_max)
     for polynomial_piece in polynomial_pieces:
         velocity_x_min, velocity_x_max = polynomial_piece.first_extrema_x()
         acceleration_x_min, acceleration_x_max = polynomial_piece.second_extrema_x()
@@ -796,29 +848,24 @@ def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
         acceleration_y_min, acceleration_y_max = polynomial_piece.second_extrema_y()
         velocity_alpha_min, velocity_alpha_max = polynomial_piece.first_extrema_alpha()
         acceleration_alpha_min, acceleration_alpha_max = polynomial_piece.second_extrema_alpha()
-        velocity_x_interval = polynomial_piece.calculate_velocity_interval(x_axis_velocity_min, 
-                                                                               x_axis_velocity_max, 
-                                                                               velocity_x_min, 
-                                                                               velocity_x_max)
-        acceleration_x_interval = polynomial_piece.calculate_acceleration_interval(x_axis_acceleration_min, 
-                                                                                       x_axis_acceleration_max, 
-                                                                                       acceleration_x_min, 
-                                                                                       acceleration_x_max)
-        velocity_y_interval = polynomial_piece.calculate_velocity_interval(y_axis_velocity_min, 
-                                                                               y_axis_velocity_max, 
-                                                                               velocity_y_min, velocity_y_max)
-        acceleration_y_interval = polynomial_piece.calculate_acceleration_interval(y_axis_acceleration_min, 
-                                                                                       y_axis_acceleration_max, 
-                                                                                       acceleration_y_min, 
-                                                                                       acceleration_y_max)
-        velocity_alpha_interval = polynomial_piece.calculate_velocity_interval(alpha_velocity_min, 
-                                                                                   alpha_velocity_max, 
-                                                                                   velocity_alpha_min, 
-                                                                                   velocity_alpha_max)
-        acceleration_alpha_interval = polynomial_piece.calculate_acceleration_interval(alpha_axis_acceleration_min, 
-                                                                                           alpha_axis_acceleration_max, 
-                                                                                           acceleration_alpha_min, 
-                                                                                           acceleration_alpha_max)        
+        velocity_x_interval = polynomial_piece.calculate_velocity_interval(
+            limits.x_axis_velocity_min, limits.x_axis_velocity_max, velocity_x_min, velocity_x_max
+        )
+        acceleration_x_interval = polynomial_piece.calculate_acceleration_interval(
+            limits.x_axis_acceleration_min, limits.x_axis_acceleration_max, acceleration_x_min, acceleration_x_max
+        )
+        velocity_y_interval = polynomial_piece.calculate_velocity_interval(
+            limits.y_axis_velocity_min, limits.y_axis_velocity_max, velocity_y_min, velocity_y_max
+        )
+        acceleration_y_interval = polynomial_piece.calculate_acceleration_interval(
+            limits.y_axis_acceleration_min, limits.y_axis_acceleration_max, acceleration_y_min, acceleration_y_max
+        )
+        velocity_alpha_interval = polynomial_piece.calculate_velocity_interval(
+            limits.alpha_velocity_min, limits.alpha_velocity_max, velocity_alpha_min, velocity_alpha_max
+        )
+        acceleration_alpha_interval = polynomial_piece.calculate_acceleration_interval(
+            limits.alpha_axis_acceleration_min, limits.alpha_axis_acceleration_max, acceleration_alpha_min, acceleration_alpha_max
+        )
         piece_interval = (
             velocity_x_interval
             & acceleration_x_interval
@@ -830,6 +877,7 @@ def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
         final_interval = final_interval & piece_interval
     if final_interval.empty or final_interval.upper <= 0:
         optimal_velocity = 0.0
+        raise("No valid velocity found.")
     else:
         optimal_velocity = final_interval.upper
     return optimal_velocity
