@@ -12,7 +12,7 @@ def show_plots(
     segment_times: np.ndarray,
     vmax: float,
 ) -> None:
-    """Display position, velocity and acceleration splines for x, y and alpha."""
+    """Display the x, y, alpha and path functions in position/velocity/acceleration order."""
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.figure import Figure
 
@@ -21,8 +21,8 @@ def show_plots(
         for start, end in zip(segment_times[:-1], segment_times[1:])
     ]
     times = np.concatenate([*samples, segment_times[-1:]])
-    figure = Figure(figsize=(9, 14), dpi=100, layout="constrained")
-    axes = figure.subplots(5, 2).ravel()
+    figure = Figure(figsize=(9, 19.6), dpi=100, layout="constrained")
+    axes = figure.subplots(7, 2).ravel()
     plot_groups = (
         ("x", "X", "m", (0, 2, 4)),
         ("y", "Y", "m", (1, 3, 5)),
@@ -42,6 +42,19 @@ def show_plots(
     path_axis.plot(splines["x"][0](times), splines["y"][0](times))
     path_axis.set(title="X/Y-Bahn", xlabel="X [m]", ylabel="Y [m]", aspect="equal")
     path_axis.grid(alpha=0.25)
+
+    for axis, function, title, unit in zip(
+        axes[10:13], splines["path"],
+        ("Weglänge s(t)", "Bahngeschwindigkeit v(t)", "Bahnbeschleunigung a(t)"),
+        ("m", "m/s", "m/s²"),
+    ):
+        axis.plot(times, function(times))
+        axis.set(title=title, xlabel="Zeit [s]", ylabel=f"[{unit}]")
+        axis.grid(alpha=0.25)
+    axes[11].axhline(vmax, color="tab:orange", linestyle="--", label="vmax")
+    axes[11].legend()
+    axes[12].axhline(0, color="0.4", linestyle="--")
+    axes[13].remove()
 
     window = tk.Tk()
     window.title("Bahnplots und Ergebnisse")

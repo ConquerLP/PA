@@ -447,6 +447,97 @@ class Variant_2_Alpha_After_PolynomialPiece(AbstractPolynomialPiece):
             upper = P.inf if resulting_interval.upper == P.inf else math.sqrt(resulting_interval.upper)
             return P.closed(math.sqrt(resulting_interval.lower), upper)
 
+class Rechecker_PolynomialPiece(AbstractPolynomialPiece):
+
+    poly_x: Polynomial
+    poly_dx: Polynomial
+    poly_ddx: Polynomial
+    poly_y: Polynomial
+    poly_dy: Polynomial
+    poly_ddy: Polynomial
+    poly_alpha: Polynomial
+    poly_dalpha: Polynomial
+    poly_ddalpha: Polynomial
+
+    def __init__(self, poly_x: Polynomial, poly_y: Polynomial, poly_alpha: Polynomial, duration: float):
+        super().__init__(duration)
+        self.poly_x = poly_x
+        self.poly_y = poly_y
+        self.poly_dx = self.poly_x.deriv()
+        self.poly_ddx = self.poly_dx.deriv()
+        self.poly_dy = self.poly_y.deriv()
+        self.poly_ddy = self.poly_dy.deriv()
+        self.poly_alpha = poly_alpha
+        self.poly_dalpha = self.poly_alpha.deriv()
+        self.poly_ddalpha = self.poly_dalpha.deriv()
+    
+    def first_extrema_x(self) -> tuple[float, float]:
+        poly = self.poly_x
+        poly_d = self.poly_dx
+        values = [poly_d(0.0), poly_d(self.length)]
+        c = poly.coef[2]
+        d = poly.coef[3]
+        if d != 0.0:
+            u_candidate = -c / (3.0 * d)
+            if 0.0 < u_candidate < self.length:
+                values.append(poly_d(u_candidate))
+        return min(values), max(values)
+
+    def first_extrema_y(self) -> tuple[float, float]:
+        poly = self.poly_y
+        poly_d = self.poly_dy
+        values = [poly_d(0.0), poly_d(self.length)]
+        c = poly.coef[2]
+        d = poly.coef[3]
+        if d != 0.0:
+            u_candidate = -c / (3.0 * d)
+            if 0.0 < u_candidate < self.length:
+                values.append(poly_d(u_candidate))
+        return min(values), max(values)
+
+    def first_extrema_alpha(self) -> tuple[float, float]:
+        poly = self.poly_alpha
+        poly_d = self.poly_dalpha
+        values = [poly_d(0.0), poly_d(self.length)]
+        c = poly.coef[2]
+        d = poly.coef[3]
+        if d != 0.0:
+            u_candidate = -c / (3.0 * d)
+            if 0.0 < u_candidate < self.length:
+                values.append(poly_d(u_candidate))
+        return min(values), max(values)
+
+    def second_extrema_x(self) -> tuple[float, float]:
+        poly_dd = self.poly_ddx
+        values = [poly_dd(0.0), poly_dd(self.length)]
+        return min(values), max(values)
+
+    def second_extrema_y(self) -> tuple[float, float]:
+        poly_dd = self.poly_ddy
+        values = [poly_dd(0.0), poly_dd(self.length)]
+        return min(values), max(values)
+
+    def second_extrema_alpha(self) -> tuple[float, float]:
+        poly_dd = self.poly_ddalpha
+        values = [poly_dd(0.0), poly_dd(self.length)]
+        return min(values), max(values)
+
+    def calculate_velocity_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        interval_min = self._evaluate_interval(lower_limit, upper_limit, derivative_min)
+        interval_max = self._evaluate_interval(lower_limit, upper_limit, derivative_max)
+        return P.closedopen(0, P.inf) & interval_min & interval_max
+
+    def calculate_acceleration_interval(self, lower_limit, upper_limit, 
+                                    derivative_min, derivative_max) ->  P.Interval:
+        interval_min = self._evaluate_interval(lower_limit, upper_limit, derivative_min)
+        interval_max = self._evaluate_interval(lower_limit, upper_limit, derivative_max)
+        resulting_interval = P.closedopen(0, P.inf) & interval_min & interval_max
+        if resulting_interval.empty:
+            return P.empty()
+        else:
+            upper = P.inf if resulting_interval.upper == P.inf else math.sqrt(resulting_interval.upper)
+            return P.closed(math.sqrt(resulting_interval.lower), upper)
 
 class TimedPolynomialPiece:
     poly_x: Polynomial
@@ -466,6 +557,9 @@ class TimedPolynomialPiece:
             self.poly_y.coef,
             self.poly_alpha.coef,
         ])
+
+    def make_Rechecker_PolynomialPiece(self):
+        return Rechecker_PolynomialPiece(self.poly_x, self.poly_y, self.poly_alpha, self.duration)
 
 def calculate_path(input_polynomial_pieces: np.ndarray, 
                    total_length: float,
@@ -506,8 +600,6 @@ def calculate_path(input_polynomial_pieces: np.ndarray,
         return calculate_path_variant_2_alpha_after(polynomial_pieces, optimal_velocity)
     else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
         pass  
-
-    return 1, 2, 3
 
 def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, flags: CalculationFlags) -> list[AbstractPolynomialPiece]:
     polynomials_x = []
@@ -610,7 +702,11 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         time = polynomial_piece.length / optimal_velocity
         timed_polynomial_pieces.append(
             TimedPolynomialPiece(poly_x, poly_y, time, poly_alpha)
-        )    
+        )
+    
+
+
+
     coef = []
     last_time = 0.0
     for i in range(len(polynomial_pieces)):
@@ -677,11 +773,6 @@ def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha
         ))
         coef.append(row)
     return coef, times[-1], optimal_velocity
-
-
-def calculate_path_variant_2_alpha_before(polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece], 
-                                         optimal_velocity: float) -> tuple[list[float], float, float]:
-    pass
 
 def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece],
                         path_velocity_max: float,
