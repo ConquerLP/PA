@@ -1,5 +1,3 @@
-"""Display the calculated trajectory and its timing in a desktop window."""
-
 from collections.abc import Callable, Mapping
 import tkinter as tk
 from tkinter import ttk
@@ -7,12 +5,7 @@ from tkinter import ttk
 import numpy as np
 
 
-def show_plots(
-    splines: Mapping[str, tuple[Callable, Callable, Callable]],
-    segment_times: np.ndarray,
-    vmax: float,
-) -> None:
-    """Display the x, y, alpha and path functions in position/velocity/acceleration order."""
+def show_plots(splines: Mapping[str, tuple[Callable, Callable, Callable]], segment_times: np.ndarray, vmax: float) -> None:
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.figure import Figure
 

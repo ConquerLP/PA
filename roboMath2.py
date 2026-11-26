@@ -57,7 +57,6 @@ class PathLimits:
     alpha_axis_acceleration_min: float
     alpha_axis_acceleration_max: float
 
-
 class AbstractPolynomialPiece(ABC):
 
     length: float
@@ -558,7 +557,7 @@ class Rechecker_PolynomialPiece(AbstractPolynomialPiece):
             upper = P.inf if resulting_interval.upper == P.inf else math.sqrt(resulting_interval.upper)
             return P.closed(math.sqrt(resulting_interval.lower), upper)
 
-    def rescale_time(self, factor: float) -> TimedPolynomialPiece:
+    def rescale_time(self, factor: float) -> "TimedPolynomialPiece":
         if factor <= 0.0:
             raise ValueError("Time factor must be positive.")
         powers = factor ** np.arange(4)
@@ -767,11 +766,8 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         last_time = time
     return coef, last_time, optimal_velocity * optimal_velocity_factor    
 
-def calculate_path_variant_2_alpha_after(
-    polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece],
-    optimal_velocity: float,
-    limits: PathLimits,
-) -> tuple[list[np.ndarray], float, float]:
+def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece], optimal_velocity: float,
+    limits: PathLimits) -> tuple[list[np.ndarray], float, float]:
     times = [0.0]
     positions_x = []
     positions_y = []
@@ -836,10 +832,7 @@ def calculate_path_variant_2_alpha_after(
         last_time += timed_piece.duration
     return coef, last_time, optimal_velocity * optimal_velocity_factor
 
-def calculate_intervals(
-    polynomial_pieces: list[AbstractPolynomialPiece],
-    limits: PathLimits,
-) -> float:
+def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece], limits: PathLimits) -> float:
     final_interval = P.closed(0, limits.path_velocity_max)
     for polynomial_piece in polynomial_pieces:
         velocity_x_min, velocity_x_max = polynomial_piece.first_extrema_x()
