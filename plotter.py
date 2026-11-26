@@ -20,24 +20,46 @@ class PlotPanel(QtWidgets.QWidget):
         self.toggle.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                                   QtWidgets.QSizePolicy.Policy.Fixed)
+        self.toggle.setMinimumHeight(32)
         self.toggle.setCheckable(True)
         self.toggle.setChecked(True)
         self.toggle.setArrowType(QtCore.Qt.ArrowType.DownArrow)
         layout.addWidget(self.toggle)
 
         self.plot = pg.PlotWidget(background="w")
-        self.plot.setFixedHeight(340)
-        self.plot.setTitle(title, color="#202020")
-        self.plot.setLabel("bottom", horizontal)
-        self.plot.setLabel("left", vertical)
+
+        self.plot.setRenderHint(
+            QtGui.QPainter.RenderHint.TextAntialiasing, True
+        )
+
+        self.plot.setFixedHeight(400)
+        plot_item = self.plot.getPlotItem()
+        plot_item.layout.setContentsMargins(18, 10, 24, 14)
+        plot_item.hideButtons()
+        self.plot.getViewBox().setBorder(pg.mkPen("#454545"))
+        self.plot.setTitle(title, color="#202020", size="15pt", bold=True)
+
+        label_style = {"font-size": "12pt", "font-weight": "bold"}
+        self.plot.setLabel("bottom", horizontal, **label_style)
+        self.plot.setLabel("left", vertical, **label_style)
+
+        self.plot.getAxis("left").label.setCacheMode(
+            QtWidgets.QGraphicsItem.CacheMode.NoCache
+        )
+
+        tick_font = QtGui.QFont()
+        tick_font.setPointSize(11)
+        tick_font.setWeight(QtGui.QFont.Weight.Medium)
         for name in ("left", "bottom"):
             axis = self.plot.getAxis(name)
             axis.enableAutoSIPrefix(False)
             axis.setPen("#454545")
             axis.setTextPen("#202020")
-        self.plot.getAxis("left").setWidth(86)
+            axis.setTickFont(tick_font)
+            axis.setStyle(tickTextOffset=8)
+        self.plot.getAxis("left").setWidth(108)
+        self.plot.getAxis("bottom").setHeight(58)
         self.plot.showGrid(x=True, y=True, alpha=0.2)
-        self.plot.getPlotItem().hideButtons()
         layout.addWidget(self.plot)
 
         pen = pg.mkPen("#777777")
@@ -45,6 +67,7 @@ class PlotPanel(QtWidgets.QWidget):
             pg.InfiniteLine(angle=90, pen=pen),
             pg.InfiniteLine(angle=0, pen=pen),
         )
+
         for line in self.crosshair:
             self.plot.addItem(line, ignoreBounds=True)
             line.hide()
@@ -106,10 +129,17 @@ def prepare_plot_data(values, total_time, sample_count):
     return times, x, y, alpha, distance, speed, tangential_acceleration
 
 
-def add_limits(plot, lower, upper):
-    pen = pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine)
-    for value in (lower, upper):
-        plot.addItem(pg.InfiniteLine(pos=value, angle=0, pen=pen))
+def add_limit_line(plot, value, title, unit, font, label_above=False):
+    anchor = (0.5, 1 if label_above else 0)
+    line = pg.InfiniteLine(
+        pos=value,
+        angle=0,
+        pen=pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine),
+        label=f"{title}: {value:.9g} {unit}",
+        labelOpts={"position": 0.5, "color": "#914334", "anchors": (anchor, anchor)},
+    )
+    line.label.setFont(font)
+    plot.addItem(line)
 
 
 def result_tab(total_time, optimal_velocity, limits, axis_limits):
@@ -124,7 +154,7 @@ def result_tab(total_time, optimal_velocity, limits, axis_limits):
 
     group = QtWidgets.QGroupBox("Eingestellte Grenzwerte")
     form = QtWidgets.QFormLayout(group)
-    form.addRow("Maximale Parametergeschwindigkeit",
+    form.addRow("Maximale Gesamtgeschwindigkeit",
                 QtWidgets.QLabel(f"{limits.path_velocity_max:.9g} m/s"))
     for title, lower, upper, unit in axis_limits.values():
         form.addRow(title, QtWidgets.QLabel(f"{lower:.9g} bis {upper:.9g} {unit}"))
@@ -139,6 +169,10 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     window = QtWidgets.QMainWindow()
     window.setWindowTitle(Path(input_file).name)
     window.resize(1280, 800)
+    font = window.font()
+    font.setPointSize(11)
+    font.setWeight(QtGui.QFont.Weight.Medium)
+    window.setFont(font)
     palette = window.palette()
     palette.setColor(QtGui.QPalette.ColorRole.Window, QtGui.QColor("#242424"))
     palette.setColor(QtGui.QPalette.ColorRole.WindowText, QtGui.QColor("#f3f3f3"))
@@ -147,6 +181,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     window.setPalette(palette)
 
     tabs = QtWidgets.QTabWidget()
+    tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 8px 16px; }")
     window.setCentralWidget(tabs)
     plot_tab = QtWidgets.QWidget()
     tabs.addTab(plot_tab, "Diagramme")
@@ -165,8 +200,8 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     grid.setColumnStretch(0, 1)
     grid.setColumnStretch(1, 1)
     readout = QtWidgets.QLabel()
-    readout.setMinimumHeight(readout.fontMetrics().height())
     layout.addWidget(readout)
+    readout.setMinimumHeight(readout.fontMetrics().height())
 
     axis_limits = {
         "vx": ("X-Geschwindigkeit", limits.x_axis_velocity_min, limits.x_axis_velocity_max, "m/s"),
@@ -196,6 +231,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
             ("acceleration", "Tangentialbeschleunigung", "Beschleunigung [m/s²]", "#d97800"),
         ),
     )
+
     panels = {}
     mouse_connections = []
     for column, definitions_column in enumerate(definitions):
@@ -208,15 +244,14 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
                 panel.plot.scene().sigMouseMoved, rateLimit=30,
                 slot=panel.mouse_coordinates,
             ))
-    for key, (_, lower, upper, _) in axis_limits.items():
-        add_limits(panels[key].plot, lower, upper)
+    for key, (_, lower, upper, unit) in axis_limits.items():
+        plot = panels[key].plot
+        add_limit_line(plot, lower, "Untergrenze", unit, font, label_above=True)
+        add_limit_line(plot, upper, "Obergrenze", unit, font)
     panels["xy"].plot.setAspectLocked(True)
-    speed_plot = panels["speed"].plot
-    speed_plot.addItem(pg.InfiniteLine(
-        pos=optimal_velocity, angle=0, label="Maximale Geschwindigkeit",
-        pen=pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine),
-        labelOpts={"position": 0.94, "color": "#914334"},
-    ))
+    add_limit_line(
+        panels["speed"].plot, optimal_velocity, "Maximale Geschwindigkeit", "m/s", font
+    )
     tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
     grid.setRowStretch(max(map(len, definitions)), 1)
     grid.activate()
@@ -239,6 +274,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
         values, total_time, sample_count
     )
+
     series = {
         "x": x[0], "vx": x[1], "ax": x[2],
         "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
@@ -248,5 +284,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     for definitions_column in definitions:
         for key, _, _, color in definitions_column:
             horizontal = x[0] if key == "xy" else times
-            panels[key].plot.plot(horizontal, series[key], pen=pg.mkPen(color, width=2))
+            panels[key].plot.plot(
+                horizontal, series[key], pen=pg.mkPen(color, width=2), antialias=True
+            )
     return app.exec()
