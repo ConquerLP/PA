@@ -1,87 +1,252 @@
-from collections.abc import Callable, Mapping
-import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
 
 import numpy as np
+from numpy.polynomial import Polynomial
+from PySide6 import QtCore, QtGui, QtWidgets
+import pyqtgraph as pg
+from scipy.integrate import cumulative_trapezoid
 
 
-def show_plots(splines: Mapping[str, tuple[Callable, Callable, Callable]], segment_times: np.ndarray, vmax: float) -> None:
-    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-    from matplotlib.figure import Figure
+class PlotPanel(QtWidgets.QWidget):
+    def __init__(self, title, horizontal, vertical, readout):
+        super().__init__()
+        self.readout = readout
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
-    samples = [
-        np.linspace(start, end, 50, endpoint=False)
-        for start, end in zip(segment_times[:-1], segment_times[1:])
-    ]
-    times = np.concatenate([*samples, segment_times[-1:]])
-    figure = Figure(figsize=(9, 19.6), dpi=100, layout="constrained")
-    axes = figure.subplots(7, 2).ravel()
-    plot_groups = (
-        ("x", "X", "m", (0, 2, 4)),
-        ("y", "Y", "m", (1, 3, 5)),
-        ("alpha", "α", "rad", (6, 8, 7)),
+        self.toggle = QtWidgets.QToolButton()
+        self.toggle.setText(title)
+        self.toggle.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                  QtWidgets.QSizePolicy.Policy.Fixed)
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(True)
+        self.toggle.setArrowType(QtCore.Qt.ArrowType.DownArrow)
+        layout.addWidget(self.toggle)
+
+        self.plot = pg.PlotWidget(background="w")
+        self.plot.setFixedHeight(340)
+        self.plot.setTitle(title, color="#202020")
+        self.plot.setLabel("bottom", horizontal)
+        self.plot.setLabel("left", vertical)
+        for name in ("left", "bottom"):
+            axis = self.plot.getAxis(name)
+            axis.enableAutoSIPrefix(False)
+            axis.setPen("#454545")
+            axis.setTextPen("#202020")
+        self.plot.getAxis("left").setWidth(86)
+        self.plot.showGrid(x=True, y=True, alpha=0.2)
+        self.plot.getPlotItem().hideButtons()
+        layout.addWidget(self.plot)
+
+        pen = pg.mkPen("#777777")
+        self.crosshair = (
+            pg.InfiniteLine(angle=90, pen=pen),
+            pg.InfiniteLine(angle=0, pen=pen),
+        )
+        for line in self.crosshair:
+            self.plot.addItem(line, ignoreBounds=True)
+            line.hide()
+        self.toggle.toggled.connect(self.set_expanded)
+
+    def set_expanded(self, expanded):
+        self.toggle.setArrowType(
+            QtCore.Qt.ArrowType.DownArrow if expanded else QtCore.Qt.ArrowType.RightArrow
+        )
+        self.plot.setVisible(expanded)
+        if not expanded:
+            self.clear_coordinates()
+
+    def clear_coordinates(self):
+        for line in self.crosshair:
+            line.hide()
+        self.readout.clear()
+
+    def leaveEvent(self, event):
+        self.clear_coordinates()
+        super().leaveEvent(event)
+
+    def mouse_coordinates(self, event):
+        position = event[0]
+        view = self.plot.getViewBox()
+        if not view.sceneBoundingRect().contains(position):
+            self.clear_coordinates()
+            return
+        point = view.mapSceneToView(position)
+        for line, coordinate in zip(self.crosshair, (point.x(), point.y())):
+            line.setPos(coordinate)
+            line.show()
+        self.readout.setText(f"{self.toggle.text()}   x = {point.x():.9g}   y = {point.y():.9g}")
+
+
+def prepare_plot_data(values, total_time, sample_count):
+    rows = np.asarray(values, dtype=float)
+    boundaries = np.append(rows[:, 0], total_time)
+    times = np.union1d(np.linspace(boundaries[0], total_time, sample_count), boundaries)
+    offsets = np.searchsorted(times, boundaries)
+    offsets[-1] = times.size
+    axes = np.empty((3, 3, times.size))
+
+    for index, row in enumerate(rows):
+        section = slice(offsets[index], offsets[index + 1])
+        local_times = times[section] - boundaries[index]
+        for axis, coefficients in enumerate(row[1:].reshape(3, 4)):
+            position = Polynomial(coefficients)
+            velocity = position.deriv()
+            acceleration = velocity.deriv()
+            axes[axis, :, section] = (
+                position(local_times), velocity(local_times), acceleration(local_times)
+            )
+
+    x, y, alpha = axes
+    speed = np.hypot(x[1], y[1])
+    tangential_acceleration = (x[1] * x[2] + y[1] * y[2]) / speed
+    distance = cumulative_trapezoid(speed, times, initial=0.0)
+    return times, x, y, alpha, distance, speed, tangential_acceleration
+
+
+def add_limits(plot, lower, upper):
+    pen = pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine)
+    for value in (lower, upper):
+        plot.addItem(pg.InfiniteLine(pos=value, angle=0, pen=pen))
+
+
+def result_tab(total_time, optimal_velocity, limits, axis_limits):
+    tab = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(tab)
+    layout.setContentsMargins(24, 24, 24, 24)
+
+    summary = QtWidgets.QFormLayout()
+    summary.addRow("Gesamtzeit", QtWidgets.QLabel(f"{total_time:.9g} s"))
+    summary.addRow("Maximale Geschwindigkeit", QtWidgets.QLabel(f"{optimal_velocity:.9g} m/s"))
+    layout.addLayout(summary)
+
+    group = QtWidgets.QGroupBox("Eingestellte Grenzwerte")
+    form = QtWidgets.QFormLayout(group)
+    form.addRow("Maximale Parametergeschwindigkeit",
+                QtWidgets.QLabel(f"{limits.path_velocity_max:.9g} m/s"))
+    for title, lower, upper, unit in axis_limits.values():
+        form.addRow(title, QtWidgets.QLabel(f"{lower:.9g} bis {upper:.9g} {unit}"))
+    layout.addWidget(group)
+    layout.addStretch()
+    return tab
+
+
+def show_plots(values, total_time, optimal_velocity, limits, input_file):
+    app = pg.mkQApp("Bahnplots")
+
+    window = QtWidgets.QMainWindow()
+    window.setWindowTitle(Path(input_file).name)
+    window.resize(1280, 800)
+    palette = window.palette()
+    palette.setColor(QtGui.QPalette.ColorRole.Window, QtGui.QColor("#242424"))
+    palette.setColor(QtGui.QPalette.ColorRole.WindowText, QtGui.QColor("#f3f3f3"))
+    palette.setColor(QtGui.QPalette.ColorRole.Button, QtGui.QColor("#454545"))
+    palette.setColor(QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor("#f3f3f3"))
+    window.setPalette(palette)
+
+    tabs = QtWidgets.QTabWidget()
+    window.setCentralWidget(tabs)
+    plot_tab = QtWidgets.QWidget()
+    tabs.addTab(plot_tab, "Diagramme")
+    layout = QtWidgets.QVBoxLayout(plot_tab)
+    toggle_all = QtWidgets.QPushButton("Alle einklappen")
+    layout.addWidget(toggle_all)
+    scroll = QtWidgets.QScrollArea()
+    scroll.setWidgetResizable(True)
+    layout.addWidget(scroll)
+    content = QtWidgets.QWidget()
+    scroll.setWidget(content)
+    grid = QtWidgets.QGridLayout(content)
+    grid.setContentsMargins(36, 12, 36, 12)
+    grid.setHorizontalSpacing(36)
+    grid.setVerticalSpacing(12)
+    grid.setColumnStretch(0, 1)
+    grid.setColumnStretch(1, 1)
+    readout = QtWidgets.QLabel()
+    readout.setMinimumHeight(readout.fontMetrics().height())
+    layout.addWidget(readout)
+
+    axis_limits = {
+        "vx": ("X-Geschwindigkeit", limits.x_axis_velocity_min, limits.x_axis_velocity_max, "m/s"),
+        "vy": ("Y-Geschwindigkeit", limits.y_axis_velocity_min, limits.y_axis_velocity_max, "m/s"),
+        "ax": ("X-Beschleunigung", limits.x_axis_acceleration_min, limits.x_axis_acceleration_max, "m/s²"),
+        "ay": ("Y-Beschleunigung", limits.y_axis_acceleration_min, limits.y_axis_acceleration_max, "m/s²"),
+        "omega": ("Winkelgeschwindigkeit", limits.alpha_velocity_min, limits.alpha_velocity_max, "rad/s"),
+        "angular_acceleration": ("Winkelbeschleunigung", limits.alpha_axis_acceleration_min,
+                                 limits.alpha_axis_acceleration_max, "rad/s²"),
+    }
+    definitions = (
+        (
+            ("x", "X-Position", "X [m]", "#1f77b4"),
+            ("vx", "X-Geschwindigkeit", "Geschwindigkeit [m/s]", "#1f77b4"),
+            ("ax", "X-Beschleunigung", "Beschleunigung [m/s²]", "#1f77b4"),
+            ("alpha", "Winkel", "Winkel [rad]", "#7b3fa1"),
+            ("omega", "Winkelgeschwindigkeit", "Winkelgeschwindigkeit [rad/s]", "#7b3fa1"),
+            ("angular_acceleration", "Winkelbeschleunigung", "Winkelbeschleunigung [rad/s²]", "#7b3fa1"),
+        ),
+        (
+            ("y", "Y-Position", "Y [m]", "#d97800"),
+            ("vy", "Y-Geschwindigkeit", "Geschwindigkeit [m/s]", "#d97800"),
+            ("ay", "Y-Beschleunigung", "Beschleunigung [m/s²]", "#d97800"),
+            ("xy", "X/Y-Bahn", "Y [m]", "#25823b"),
+            ("distance", "Weglänge", "Weglänge [m]", "#25823b"),
+            ("speed", "Bahngeschwindigkeit", "Geschwindigkeit [m/s]", "#1f77b4"),
+            ("acceleration", "Tangentialbeschleunigung", "Beschleunigung [m/s²]", "#d97800"),
+        ),
     )
-    quantities = ("Position", "Geschwindigkeit", "Beschleunigung")
-    for key, label, unit, indices in plot_groups:
-        for order, (spline, index) in enumerate(zip(splines[key], indices)):
-            axis = axes[index]
-            units = (unit, f"{unit}/s", f"{unit}/s²")
-            axis.plot(times, spline(times))
-            axis.set(title=f"{label} – {quantities[order]}",
-                     xlabel="Zeit [s]", ylabel=f"[{units[order]}]")
-            axis.grid(alpha=0.25)
+    panels = {}
+    mouse_connections = []
+    for column, definitions_column in enumerate(definitions):
+        for row, (key, title, vertical, _) in enumerate(definitions_column):
+            horizontal = "X [m]" if key == "xy" else "Zeit [s]"
+            panel = PlotPanel(title, horizontal, vertical, readout)
+            panels[key] = panel
+            grid.addWidget(panel, row, column, QtCore.Qt.AlignmentFlag.AlignTop)
+            mouse_connections.append(pg.SignalProxy(
+                panel.plot.scene().sigMouseMoved, rateLimit=30,
+                slot=panel.mouse_coordinates,
+            ))
+    for key, (_, lower, upper, _) in axis_limits.items():
+        add_limits(panels[key].plot, lower, upper)
+    panels["xy"].plot.setAspectLocked(True)
+    speed_plot = panels["speed"].plot
+    speed_plot.addItem(pg.InfiniteLine(
+        pos=optimal_velocity, angle=0, label="Maximale Geschwindigkeit",
+        pen=pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine),
+        labelOpts={"position": 0.94, "color": "#914334"},
+    ))
+    tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
+    grid.setRowStretch(max(map(len, definitions)), 1)
+    grid.activate()
+    window.show()
 
-    path_axis = axes[9]
-    path_axis.plot(splines["x"][0](times), splines["y"][0](times))
-    path_axis.set(title="X/Y-Bahn", xlabel="X [m]", ylabel="Y [m]", aspect="equal")
-    path_axis.grid(alpha=0.25)
+    def update_toggle_all():
+        expanded = any(panel.toggle.isChecked() for panel in panels.values())
+        toggle_all.setText("Alle einklappen" if expanded else "Alle ausklappen")
 
-    for axis, function, title, unit in zip(
-        axes[10:13], splines["path"],
-        ("Weglänge s(t)", "Bahngeschwindigkeit v(t)", "Bahnbeschleunigung a(t)"),
-        ("m", "m/s", "m/s²"),
-    ):
-        axis.plot(times, function(times))
-        axis.set(title=title, xlabel="Zeit [s]", ylabel=f"[{unit}]")
-        axis.grid(alpha=0.25)
-    axes[11].axhline(vmax, color="tab:orange", linestyle="--", label="vmax")
-    axes[11].legend()
-    axes[12].axhline(0, color="0.4", linestyle="--")
-    axes[13].remove()
+    def toggle_panels():
+        expanded = not any(panel.toggle.isChecked() for panel in panels.values())
+        for panel in panels.values():
+            panel.toggle.setChecked(expanded)
 
-    window = tk.Tk()
-    window.title("Bahnplots und Ergebnisse")
-    window.geometry("960x760")
-    window.protocol("WM_DELETE_WINDOW", window.quit)
-    try:
-        tabs = ttk.Notebook(window)
-        tabs.pack(fill="both", expand=True)
-        plots = ttk.Frame(tabs)
-        results = ttk.Frame(tabs, padding=12)
-        tabs.add(plots, text="Plots")
-        tabs.add(results, text="Ergebnisse")
+    toggle_all.clicked.connect(toggle_panels)
+    for panel in panels.values():
+        panel.toggle.toggled.connect(update_toggle_all)
 
-        viewport = tk.Canvas(plots, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(plots, orient="vertical", command=viewport.yview)
-        viewport.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        viewport.pack(side="left", fill="both", expand=True)
-        figure_canvas = FigureCanvasTkAgg(figure, master=viewport)
-        plot_widget = figure_canvas.get_tk_widget()
-        plot_item = viewport.create_window(0, 0, anchor="nw", window=plot_widget)
-        viewport.bind("<Configure>", lambda event: viewport.itemconfigure(
-            plot_item, width=event.width
-        ))
-        plot_widget.bind("<Configure>", lambda event: viewport.configure(
-            scrollregion=viewport.bbox("all")
-        ), add="+")
-        plot_widget.bind("<MouseWheel>", lambda event: viewport.yview_scroll(
-            -int(event.delta / 120), "units"
-        ))
-        figure_canvas.draw()
-
-        ttk.Label(results, text=f"vmax = {vmax:.9g} m/s").pack(anchor="w")
-        ttk.Label(results, text=f"Gesamtzeit = {segment_times[-1]:.9g} s").pack(anchor="w")
-        window.mainloop()
-    finally:
-        window.destroy()
+    sample_count = max(2, 2 * panels["x"].plot.viewport().width())
+    times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
+        values, total_time, sample_count
+    )
+    series = {
+        "x": x[0], "vx": x[1], "ax": x[2],
+        "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
+        "alpha": alpha[0], "omega": alpha[1], "angular_acceleration": alpha[2],
+        "distance": distance, "speed": speed, "acceleration": acceleration,
+    }
+    for definitions_column in definitions:
+        for key, _, _, color in definitions_column:
+            horizontal = x[0] if key == "xy" else times
+            panels[key].plot.plot(horizontal, series[key], pen=pg.mkPen(color, width=2))
+    return app.exec()

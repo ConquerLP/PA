@@ -41,7 +41,7 @@ def string_to_CalculationFlags(variant: str, alpha: str):
         return CalculationFlags.INVALID    
     return flags
 
-@dataclass
+@dataclass(frozen=True)
 class PathLimits:
     path_velocity_max: float
     x_axis_velocity_min: float
@@ -56,6 +56,23 @@ class PathLimits:
     y_axis_acceleration_max: float
     alpha_axis_acceleration_min: float
     alpha_axis_acceleration_max: float
+
+DEFAULT_PATH_LIMITS = PathLimits(
+    path_velocity_max=12.0 / 60.0,
+    x_axis_velocity_min=-1.0,
+    x_axis_velocity_max=1.0,
+    y_axis_velocity_min=-5.0 / 6.0,
+    y_axis_velocity_max=5.0 / 6.0,
+    alpha_velocity_min=math.radians(-45600.0 / 60.0),
+    alpha_velocity_max=math.radians(45600.0 / 60.0),
+    x_axis_acceleration_min=-3.0,
+    x_axis_acceleration_max=3.0,
+    y_axis_acceleration_min=-4.0,
+    y_axis_acceleration_max=4.0,
+    alpha_axis_acceleration_min=math.radians(-8550.0),
+    alpha_axis_acceleration_max=math.radians(8550.0),
+)
+
 
 class AbstractPolynomialPiece(ABC):
 
@@ -607,38 +624,13 @@ class TimedPolynomialPiece:
     def make_Rechecker_PolynomialPiece(self):
         return Rechecker_PolynomialPiece(self.poly_x, self.poly_y, self.poly_alpha, self.duration)
 
-def calculate_path(input_polynomial_pieces: np.ndarray, 
-                   total_length: float,
-                   flags: CalculationFlags,
-                   path_velocity_max: float = 12.0 / 60.0,
-                   x_axis_velocity_min: float = -1.0,
-                   x_axis_velocity_max: float = 1.0,
-                   y_axis_velocity_min: float = -5.0 / 6.0,
-                   y_axis_velocity_max: float = 5.0 / 6.0,
-                   alpha_velocity_min: float = math.radians(-45600.0 / 60.0),
-                   alpha_velocity_max: float = math.radians(45600.0 / 60.0),
-                   x_axis_acceleration_min: float = -3.0,
-                   x_axis_acceleration_max: float = 3.0,
-                   y_axis_acceleration_min: float = -4.0,
-                   y_axis_acceleration_max: float = 4.0,
-                   alpha_axis_acceleration_min: float = math.radians(-8550.0),
-                   alpha_axis_acceleration_max: float = math.radians(8550.0)):
-    polynomial_pieces: list[AbstractPolynomialPiece] = make_polynomials(input_polynomial_pieces, total_length, flags)
-    limits = PathLimits(
-        path_velocity_max=path_velocity_max,
-        x_axis_velocity_min=x_axis_velocity_min,
-        x_axis_velocity_max=x_axis_velocity_max,
-        y_axis_velocity_min=y_axis_velocity_min,
-        y_axis_velocity_max=y_axis_velocity_max,
-        alpha_velocity_min=alpha_velocity_min,
-        alpha_velocity_max=alpha_velocity_max,
-        x_axis_acceleration_min=x_axis_acceleration_min,
-        x_axis_acceleration_max=x_axis_acceleration_max,
-        y_axis_acceleration_min=y_axis_acceleration_min,
-        y_axis_acceleration_max=y_axis_acceleration_max,
-        alpha_axis_acceleration_min=alpha_axis_acceleration_min,
-        alpha_axis_acceleration_max=alpha_axis_acceleration_max,
-    )
+def calculate_path(
+    input_polynomial_pieces: np.ndarray,
+    total_length: float,
+    flags: CalculationFlags,
+    limits: PathLimits = DEFAULT_PATH_LIMITS,
+):
+    polynomial_pieces = make_polynomials(input_polynomial_pieces, total_length, flags)
     optimal_velocity = calculate_intervals(polynomial_pieces, limits)
     if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
         return calculate_path_variant_1_alpha_after(polynomial_pieces, optimal_velocity)
