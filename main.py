@@ -16,12 +16,8 @@ def main() -> int:
         required=False
     )
     parser.add_argument(
-        "variant", type=str, nargs="?", default="variant1",
-        choices=["variant1", "variant2"],
-    )
-    parser.add_argument(
-        "alpha", type=str, nargs="?", default="after",
-        choices=["after", "before"],
+        "variant", type=str, nargs="?", default="variant2",
+        choices=["variant1", "variant2", "variant3"],
     )
     args = parser.parse_args()
     try:
@@ -30,7 +26,7 @@ def main() -> int:
         ):
             raise ValueError("Input and output files must be different.")
         segments, total_length = load_path(args.inputfile)
-        flags = string_to_CalculationFlags(args.variant, args.alpha)
+        flags = string_to_CalculationFlags(args.variant)
         limits = DEFAULT_PATH_LIMITS
         values, total_time, optimal_velocity = calculate_path(segments, total_length, flags, limits)
         save_path(args.output, values, total_time, optimal_velocity)

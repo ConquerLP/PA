@@ -25,21 +25,13 @@ class CalculationFlags(IntFlag):
     VARIANT_2 = 0b1000  
     INVALID = 0b0000
 
-def string_to_CalculationFlags(variant: str, alpha: str):
-    flags: CalculationFlags = CalculationFlags.INVALID
-    if(variant.casefold() == "variant1"):
-        flags |= CalculationFlags.VARIANT_1
-    elif(variant.casefold() == "variant2"):
-        flags |= CalculationFlags.VARIANT_2
-    else:
-        return CalculationFlags.INVALID
-    if(alpha.casefold() == "before"):
-        flags |= CalculationFlags.ALPHA_SPLINES_FIRST
-    elif(alpha.casefold() == "after"):
-        flags |= CalculationFlags.ALPHA_SPLINES_AFTER
-    else:
-        return CalculationFlags.INVALID    
-    return flags
+def string_to_CalculationFlags(variant: str):
+    variants = {
+        "variant1": CalculationFlags.VARIANT_1 | CalculationFlags.ALPHA_SPLINES_FIRST,
+        "variant2": CalculationFlags.VARIANT_1 | CalculationFlags.ALPHA_SPLINES_AFTER,
+        "variant3": CalculationFlags.VARIANT_2 | CalculationFlags.ALPHA_SPLINES_AFTER,
+    }
+    return variants.get(variant.casefold(), CalculationFlags.INVALID)
 
 @dataclass(frozen=True)
 class PathLimits:
