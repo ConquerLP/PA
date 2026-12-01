@@ -65,11 +65,12 @@ def main() -> int:
         for variant, output in outputs.items():
             save_path(output, *results[variant])
 
-        from plotter import show_plots, show_variant_plots
+        from plotter import sample_reference_path, show_plots, show_variant_plots
 
+        reference_path = sample_reference_path(segments, total_length)
         if args.all:
-            return show_variant_plots(results, limits, args.inputfile)
-        return show_plots(*next(iter(results.values())), limits, args.inputfile)
+            return show_variant_plots(results, limits, args.inputfile, reference_path)
+        return show_plots(*next(iter(results.values())), limits, args.inputfile, reference_path)
     except (ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

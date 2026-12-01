@@ -5,6 +5,9 @@ from numpy.polynomial import Polynomial
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 from scipy.integrate import cumulative_trapezoid
+from scipy.spatial import cKDTree
+
+from roboMath2 import remove_offset
 
 
 class PlotPanel(QtWidgets.QWidget):
@@ -62,6 +65,9 @@ class PlotPanel(QtWidgets.QWidget):
         self.plot.getAxis("bottom").setHeight(58)
         self.plot.showGrid(x=True, y=True, alpha=0.2)
         layout.addWidget(self.plot)
+        self.controls = QtWidgets.QWidget()
+        self.controls.hide()
+        layout.addWidget(self.controls)
 
         pen = pg.mkPen("#777777")
         self.crosshair = (
@@ -79,6 +85,7 @@ class PlotPanel(QtWidgets.QWidget):
             QtCore.Qt.ArrowType.DownArrow if expanded else QtCore.Qt.ArrowType.RightArrow
         )
         self.plot.setVisible(expanded)
+        self.controls.setVisible(expanded and self.controls.layout() is not None)
         if not expanded:
             self.clear_coordinates()
 
@@ -132,6 +139,104 @@ def prepare_plot_data(values, total_time, sample_count):
     return times, x, y, alpha, distance, speed, tangential_acceleration
 
 
+def sample_xy_segments(coefficients, lengths):
+    local_coordinates = np.asarray(lengths)[:, None] * np.linspace(0.0, 1.0, 65)
+    powers = local_coordinates[:, :, None] ** np.arange(4)
+    return np.einsum("nsk,nak->nsa", powers, coefficients)
+
+
+def sample_reference_path(segments, total_length):
+    coefficients = segments[2:-2, 1:9].reshape(-1, 2, 4)
+    return sample_xy_segments(coefficients, remove_offset(segments, total_length))
+
+
+def directed_path_deviation(source, target):
+    points = source.reshape(-1, 2)
+    starts = target[:, :-1].reshape(-1, 2)
+    ends = target[:, 1:].reshape(-1, 2)
+    directions = ends - starts
+    squared_lengths = np.einsum("ij,ij->i", directions, directions)
+    half_lengths = np.sqrt(squared_lengths) / 2
+    midpoints = cKDTree((starts + ends) / 2)
+    vertices = cKDTree(target.reshape(-1, 2))
+    upper_bounds, _ = vertices.query(points)
+    # A segment that can improve the vertex distance must have its midpoint
+    # within that distance plus half the segment length.
+    tolerance = 8 * np.finfo(float).eps * max(1.0, np.abs(target).max())
+    radii = upper_bounds + half_lengths.max() + tolerance
+    candidates_by_point = midpoints.query_ball_point(points, radii)
+
+    maximum = -1.0
+    for point, candidates in zip(points, candidates_by_point):
+        indices = np.asarray(candidates, dtype=int)
+        offsets = point - starts[indices]
+        projections = np.einsum("ij,ij->i", offsets, directions[indices])
+        lengths = squared_lengths[indices]
+        fractions = np.divide(projections, lengths, out=np.zeros_like(projections), where=lengths > 0)
+        nearest = starts[indices] + np.clip(fractions, 0, 1)[:, None] * directions[indices]
+        squared_distances = np.sum((point - nearest) ** 2, axis=1)
+        index = squared_distances.argmin()
+        if squared_distances[index] > maximum:
+            maximum = squared_distances[index]
+            endpoints = np.stack((point, nearest[index]))
+    return np.sqrt(maximum), endpoints
+
+
+def plot_sampled_path(plot, path, name, pen):
+    connect = np.ones(path.shape[:2], dtype=bool)
+    connect[:, -1] = False
+    return plot.plot(
+        *path.reshape(-1, 2).T, connect=connect.ravel(), name=name,
+        pen=pen, antialias=True,
+    )
+
+
+def draw_path_comparison(panel, reference, calculated):
+    deviation, endpoints = max(
+        (directed_path_deviation(reference, calculated),
+         directed_path_deviation(calculated, reference)),
+        key=lambda result: result[0],
+    )
+    deviation_mm = deviation * 1000
+    value = f"≈ {deviation_mm:.6g} mm" if deviation_mm >= 1e-6 else "&lt; 0.000001 mm"
+    panel.plot.setTitle(
+        f"Vergleich mit der Excel-Bahn<br>Max. geometrische Abweichung {value}",
+        color="#202020", size="13pt", bold=True,
+    )
+    title = panel.plot.getPlotItem().titleLabel
+    title.setMaximumHeight(55)
+    title.setMinimumHeight(55)
+    controls = QtWidgets.QHBoxLayout(panel.controls)
+    controls.setContentsMargins(0, 0, 0, 0)
+    checkboxes = []
+    panel.plot.addLegend(labelTextColor="#202020")
+    for name, path, color, style in (
+        ("Excel-Bahn", reference, "#1f77b4", QtCore.Qt.PenStyle.SolidLine),
+        ("Berechnete Bahn", calculated, "#d97800", QtCore.Qt.PenStyle.DashLine),
+    ):
+        curve = plot_sampled_path(panel.plot, path, name, pg.mkPen(color, width=2, style=style))
+        checkbox = QtWidgets.QCheckBox(name)
+        checkbox.setChecked(True)
+        checkbox.toggled.connect(curve.setVisible)
+        checkboxes.append(checkbox)
+        controls.addWidget(checkbox)
+    controls.addStretch()
+    panel.controls.setVisible(panel.toggle.isChecked())
+
+    if deviation_mm >= 1e-6:
+        marker = pg.PlotDataItem(
+            *endpoints.T, pen=pg.mkPen("#7b3fa1", width=3),
+            symbol="o", symbolSize=8, symbolBrush="#7b3fa1",
+        )
+        panel.plot.addItem(marker, ignoreBounds=True)
+
+        def update_marker():
+            marker.setVisible(all(checkbox.isChecked() for checkbox in checkboxes))
+
+        for checkbox in checkboxes:
+            checkbox.toggled.connect(update_marker)
+
+
 def add_limit_line(plot, value, title, unit, font, label_above=False):
     anchor = (0.5, 1 if label_above else 0)
     line = pg.InfiniteLine(
@@ -183,11 +288,7 @@ def make_plot_window(input_file):
     return window
 
 
-def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
-    tabs = QtWidgets.QTabWidget()
-    tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 8px 16px; }")
-    plot_tab = QtWidgets.QWidget()
-    tabs.addTab(plot_tab, "Diagramme")
+def make_plot_grid(plot_tab):
     layout = QtWidgets.QVBoxLayout(plot_tab)
     toggle_all = QtWidgets.QPushButton("Alle einklappen")
     layout.addWidget(toggle_all)
@@ -205,7 +306,10 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
     readout = QtWidgets.QLabel()
     layout.addWidget(readout)
     readout.setMinimumHeight(readout.fontMetrics().height())
+    return layout, toggle_all, grid, readout
 
+
+def plot_specs(limits, include_reference):
     axis_limits = {
         "vx": ("X-Geschwindigkeit", limits.x_axis_velocity_min, limits.x_axis_velocity_max, "m/s"),
         "vy": ("Y-Geschwindigkeit", limits.y_axis_velocity_min, limits.y_axis_velocity_max, "m/s"),
@@ -234,11 +338,18 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
             ("acceleration", "Tangentialbeschleunigung", "Beschleunigung [m/s²]", "#d97800"),
         ),
     )
+    if include_reference:
+        left, right = definitions
+        comparison = ("xy_comparison", "Vergleich mit der Excel-Bahn", "Y [m]", None)
+        definitions = (left, right[:4] + (comparison,) + right[4:])
+    return definitions, axis_limits
 
+
+def make_plot_panels(definitions, grid, readout, toggle_all):
     panels = {}
     for column, definitions_column in enumerate(definitions):
         for row, (key, title, vertical, _) in enumerate(definitions_column):
-            horizontal = "X [m]" if key == "xy" else "Zeit [s]"
+            horizontal = "X [m]" if key in ("xy", "xy_comparison") else "Zeit [s]"
             panel = PlotPanel(title, horizontal, vertical, readout, y_unit="°" if key == "alpha" else "")
             panels[key] = panel
             grid.addWidget(panel, row, column, QtCore.Qt.AlignmentFlag.AlignTop)
@@ -246,15 +357,9 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
                 panel.plot.scene().sigMouseMoved, rateLimit=30,
                 slot=panel.mouse_coordinates,
             )
-    for key, (_, lower, upper, unit) in axis_limits.items():
-        plot = panels[key].plot
-        add_limit_line(plot, lower, "Untergrenze", unit, font, label_above=True)
-        add_limit_line(plot, upper, "Obergrenze", unit, font)
-    panels["xy"].plot.setAspectLocked(True)
-    add_limit_line(
-        panels["speed"].plot, optimal_velocity, "Maximale Geschwindigkeit", "m/s", font
-    )
-    tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
+    for key in ("xy", "xy_comparison"):
+        if key in panels:
+            panels[key].plot.setAspectLocked(True)
     grid.setRowStretch(max(map(len, definitions)), 1)
     grid.activate()
 
@@ -270,40 +375,183 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
     toggle_all.clicked.connect(toggle_panels)
     for panel in panels.values():
         panel.toggle.toggled.connect(update_toggle_all)
+    return panels
+
+
+def plot_series(values, total_time, sample_count):
+    times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
+        values, total_time, sample_count
+    )
+    return times, {
+        "x": x[0], "vx": x[1], "ax": x[2],
+        "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
+        "alpha": np.rad2deg(alpha[0]),
+        "omega": alpha[1], "angular_acceleration": alpha[2],
+        "distance": distance, "speed": speed, "acceleration": acceleration,
+    }
+
+
+def sample_calculated_path(values, total_time):
+    rows = np.asarray(values, dtype=float)
+    durations = np.diff(np.append(rows[:, 0], total_time))
+    return sample_xy_segments(rows[:, 1:9].reshape(-1, 2, 4), durations)
+
+
+def make_plot_tabs(values, total_time, optimal_velocity, limits, font, reference_path=None):
+    tabs = QtWidgets.QTabWidget()
+    tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 8px 16px; }")
+    plot_tab = QtWidgets.QWidget()
+    tabs.addTab(plot_tab, "Diagramme")
+    _, toggle_all, grid, readout = make_plot_grid(plot_tab)
+    definitions, axis_limits = plot_specs(limits, reference_path is not None)
+    panels = make_plot_panels(definitions, grid, readout, toggle_all)
+    for key, (_, lower, upper, unit) in axis_limits.items():
+        plot = panels[key].plot
+        add_limit_line(plot, lower, "Untergrenze", unit, font, label_above=True)
+        add_limit_line(plot, upper, "Obergrenze", unit, font)
+    add_limit_line(
+        panels["speed"].plot, optimal_velocity, "Maximale Geschwindigkeit", "m/s", font
+    )
+    tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
 
     def draw():
         sample_count = max(2, 2 * panels["x"].plot.viewport().width())
-        times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
-            values, total_time, sample_count
-        )
-        series = {
-            "x": x[0], "vx": x[1], "ax": x[2],
-            "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
-            "alpha": np.rad2deg(alpha[0]),
-            "omega": alpha[1], "angular_acceleration": alpha[2],
-            "distance": distance, "speed": speed, "acceleration": acceleration,
-        }
+        times, series = plot_series(values, total_time, sample_count)
         for definitions_column in definitions:
             for key, _, _, color in definitions_column:
-                horizontal = x[0] if key == "xy" else times
+                if key == "xy_comparison":
+                    continue
+                horizontal = series["x"] if key == "xy" else times
                 panels[key].plot.plot(
                     horizontal, series[key], pen=pg.mkPen(color, width=2), antialias=True
                 )
+        if reference_path is not None:
+            calculated = sample_calculated_path(values, total_time)
+            draw_path_comparison(panels["xy_comparison"], reference_path, calculated)
 
     return tabs, draw
 
 
-def show_plots(values, total_time, optimal_velocity, limits, input_file):
+def make_variant_comparison(results, limits, font, reference_path):
+    comparison = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(comparison)
+    visibility = QtWidgets.QHBoxLayout()
+    layout.addLayout(visibility)
+    views = QtWidgets.QTabWidget()
+    layout.addWidget(views)
+    diagrams = QtWidgets.QWidget()
+    views.addTab(diagrams, "Diagramme")
+    _, toggle_all, grid, readout = make_plot_grid(diagrams)
+    definitions, axis_limits = plot_specs(limits, reference_path is not None)
+    panels = make_plot_panels(definitions, grid, readout, toggle_all)
+    for panel in panels.values():
+        panel.plot.addLegend(labelTextColor="#202020")
+    for key, (_, lower, upper, unit) in axis_limits.items():
+        add_limit_line(panels[key].plot, lower, "Untergrenze", unit, font, label_above=True)
+        add_limit_line(panels[key].plot, upper, "Obergrenze", unit, font)
+    add_limit_line(
+        panels["speed"].plot, limits.path_velocity_max, "Obergrenze", "m/s", font
+    )
+
+    overview = pg.GraphicsLayoutWidget()
+    overview.setBackground("w")
+    views.addTab(overview, "Achsgrenzen")
+    overview_plots = {}
+    duration = max(result[1] for result in results.values())
+    for index, key in enumerate(("vx", "vy", "ax", "ay")):
+        title, lower, upper, unit = axis_limits[key]
+        plot = overview.addPlot(row=index // 2, col=index % 2)
+        plot.setTitle(title, color="#202020")
+        plot.setLabel("left", f"[{unit}]", color="#202020")
+        plot.setLabel("bottom", "Zeit [s]", color="#202020")
+        plot.showGrid(x=True, y=True, alpha=0.2)
+        plot.hideButtons()
+        for side in ("bottom", "left"):
+            axis = plot.getAxis(side)
+            axis.setTextPen("#202020")
+            axis.enableAutoSIPrefix(False)
+        if index == 0:
+            plot.addLegend(labelTextColor="#202020")
+        plot.setXRange(0, duration, padding=0.03)
+        plot.setYRange(lower, upper, padding=0.1)
+        overview_plots[key] = plot
+
+    styles = (
+        ("#175886", QtCore.Qt.PenStyle.SolidLine),
+        ("#a64b00", QtCore.Qt.PenStyle.DashLine),
+        ("#623b93", QtCore.Qt.PenStyle.DashDotLine),
+    )
+
+    def add_visibility_control(name, items):
+        checkbox = QtWidgets.QCheckBox(name)
+        checkbox.setChecked(True)
+
+        def set_visibility(visible):
+            for item in items:
+                item.setVisible(visible)
+
+        checkbox.toggled.connect(set_visibility)
+        visibility.addWidget(checkbox)
+
+    def draw():
+        sample_count = max(2, 2 * panels["x"].plot.viewport().width())
+        if reference_path is not None:
+            reference = plot_sampled_path(
+                panels["xy_comparison"].plot, reference_path, "Eingabebahn",
+                pg.mkPen("#454545", width=2, style=QtCore.Qt.PenStyle.DotLine),
+            )
+            add_visibility_control("Eingabebahn", [reference])
+
+        for number, ((values, total_time, _), (color, style)) in enumerate(
+            zip(results.values(), styles), start=1,
+        ):
+            name = f"Variante {number}"
+            pen = pg.mkPen(color, width=2, style=style)
+            times, series = plot_series(values, total_time, sample_count)
+            items = []
+            for key, values_for_plot in series.items():
+                horizontal = series["x"] if key == "xy" else times
+                items.append(panels[key].plot.plot(
+                    horizontal, values_for_plot, name=name, pen=pen, antialias=True,
+                ))
+            for key, plot in overview_plots.items():
+                items.append(plot.plot(times, series[key], name=name, pen=pen, antialias=True))
+            if reference_path is not None:
+                calculated = sample_calculated_path(values, total_time)
+                deviation = max(
+                    directed_path_deviation(reference_path, calculated)[0],
+                    directed_path_deviation(calculated, reference_path)[0],
+                ) * 1000
+                value = f"{deviation:.6g} mm" if deviation >= 1e-6 else "&lt; 0.000001 mm"
+                items.append(plot_sampled_path(
+                    panels["xy_comparison"].plot, calculated, f"{name} ({value})", pen,
+                ))
+            add_visibility_control(name, items)
+        visibility.addStretch()
+
+        limit_pen = pg.mkPen("#626262", width=1.5, style=QtCore.Qt.PenStyle.DotLine)
+        for index, (key, plot) in enumerate(overview_plots.items()):
+            _, lower, upper, _ = axis_limits[key]
+            plot.plot([0, duration], [lower, lower], pen=limit_pen,
+                      name="Grenzwerte" if index == 0 else None)
+            plot.plot([0, duration], [upper, upper], pen=limit_pen)
+
+    return comparison, draw
+
+
+def show_plots(values, total_time, optimal_velocity, limits, input_file, reference_path=None):
     app = pg.mkQApp("Bahnplots")
     window = make_plot_window(input_file)
-    tabs, draw = make_plot_tabs(values, total_time, optimal_velocity, limits, window.font())
+    tabs, draw = make_plot_tabs(
+        values, total_time, optimal_velocity, limits, window.font(), reference_path
+    )
     window.setCentralWidget(tabs)
     window.show()
     draw()
     return app.exec()
 
 
-def show_variant_plots(results, limits, input_file):
+def show_variant_plots(results, limits, input_file, reference_path=None):
     app = pg.mkQApp("Bahnplots")
     window = make_plot_window(input_file)
     variant_tabs = QtWidgets.QTabWidget()
@@ -311,9 +559,13 @@ def show_variant_plots(results, limits, input_file):
 
     pending_plots = {}
     for number, result in enumerate(results.values(), start=1):
-        tabs, draw = make_plot_tabs(*result, limits, window.font())
+        tabs, draw = make_plot_tabs(*result, limits, window.font(), reference_path)
         index = variant_tabs.addTab(tabs, f"Variante {number}")
         pending_plots[index] = draw
+
+    comparison, draw = make_variant_comparison(results, limits, window.font(), reference_path)
+    index = variant_tabs.addTab(comparison, "Variantenvergleich")
+    pending_plots[index] = draw
 
     def draw_variant(index):
         draw = pending_plots.pop(index, None)
