@@ -8,9 +8,10 @@ from scipy.integrate import cumulative_trapezoid
 
 
 class PlotPanel(QtWidgets.QWidget):
-    def __init__(self, title, horizontal, vertical, readout):
+    def __init__(self, title, horizontal, vertical, readout, y_unit=""):
         super().__init__()
         self.readout = readout
+        self.y_unit = y_unit
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -100,7 +101,9 @@ class PlotPanel(QtWidgets.QWidget):
         for line, coordinate in zip(self.crosshair, (point.x(), point.y())):
             line.setPos(coordinate)
             line.show()
-        self.readout.setText(f"{self.toggle.text()}   x = {point.x():.9g}   y = {point.y():.9g}")
+        self.readout.setText(
+            f"{self.toggle.text()}   x = {point.x():.9g}   y = {point.y():.9g}{self.y_unit}"
+        )
 
 
 def prepare_plot_data(values, total_time, sample_count):
@@ -163,9 +166,7 @@ def result_tab(total_time, optimal_velocity, limits, axis_limits):
     return tab
 
 
-def show_plots(values, total_time, optimal_velocity, limits, input_file):
-    app = pg.mkQApp("Bahnplots")
-
+def make_plot_window(input_file):
     window = QtWidgets.QMainWindow()
     window.setWindowTitle(Path(input_file).name)
     window.resize(1280, 800)
@@ -179,10 +180,12 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     palette.setColor(QtGui.QPalette.ColorRole.Button, QtGui.QColor("#454545"))
     palette.setColor(QtGui.QPalette.ColorRole.ButtonText, QtGui.QColor("#f3f3f3"))
     window.setPalette(palette)
+    return window
 
+
+def make_plot_tabs(values, total_time, optimal_velocity, limits, font):
     tabs = QtWidgets.QTabWidget()
     tabs.tabBar().setStyleSheet("QTabBar::tab { padding: 8px 16px; }")
-    window.setCentralWidget(tabs)
     plot_tab = QtWidgets.QWidget()
     tabs.addTab(plot_tab, "Diagramme")
     layout = QtWidgets.QVBoxLayout(plot_tab)
@@ -217,7 +220,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
             ("x", "X-Position", "X [m]", "#1f77b4"),
             ("vx", "X-Geschwindigkeit", "Geschwindigkeit [m/s]", "#1f77b4"),
             ("ax", "X-Beschleunigung", "Beschleunigung [m/s²]", "#1f77b4"),
-            ("alpha", "Winkel", "Winkel [rad]", "#7b3fa1"),
+            ("alpha", "Winkel", "Winkel [°]", "#7b3fa1"),
             ("omega", "Winkelgeschwindigkeit", "Winkelgeschwindigkeit [rad/s]", "#7b3fa1"),
             ("angular_acceleration", "Winkelbeschleunigung", "Winkelbeschleunigung [rad/s²]", "#7b3fa1"),
         ),
@@ -233,17 +236,16 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     )
 
     panels = {}
-    mouse_connections = []
     for column, definitions_column in enumerate(definitions):
         for row, (key, title, vertical, _) in enumerate(definitions_column):
             horizontal = "X [m]" if key == "xy" else "Zeit [s]"
-            panel = PlotPanel(title, horizontal, vertical, readout)
+            panel = PlotPanel(title, horizontal, vertical, readout, y_unit="°" if key == "alpha" else "")
             panels[key] = panel
             grid.addWidget(panel, row, column, QtCore.Qt.AlignmentFlag.AlignTop)
-            mouse_connections.append(pg.SignalProxy(
+            panel.mouse_connection = pg.SignalProxy(
                 panel.plot.scene().sigMouseMoved, rateLimit=30,
                 slot=panel.mouse_coordinates,
-            ))
+            )
     for key, (_, lower, upper, unit) in axis_limits.items():
         plot = panels[key].plot
         add_limit_line(plot, lower, "Untergrenze", unit, font, label_above=True)
@@ -255,7 +257,6 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
     grid.setRowStretch(max(map(len, definitions)), 1)
     grid.activate()
-    window.show()
 
     def update_toggle_all():
         expanded = any(panel.toggle.isChecked() for panel in panels.values())
@@ -270,21 +271,56 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file):
     for panel in panels.values():
         panel.toggle.toggled.connect(update_toggle_all)
 
-    sample_count = max(2, 2 * panels["x"].plot.viewport().width())
-    times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
-        values, total_time, sample_count
-    )
+    def draw():
+        sample_count = max(2, 2 * panels["x"].plot.viewport().width())
+        times, x, y, alpha, distance, speed, acceleration = prepare_plot_data(
+            values, total_time, sample_count
+        )
+        series = {
+            "x": x[0], "vx": x[1], "ax": x[2],
+            "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
+            "alpha": np.rad2deg(alpha[0]),
+            "omega": alpha[1], "angular_acceleration": alpha[2],
+            "distance": distance, "speed": speed, "acceleration": acceleration,
+        }
+        for definitions_column in definitions:
+            for key, _, _, color in definitions_column:
+                horizontal = x[0] if key == "xy" else times
+                panels[key].plot.plot(
+                    horizontal, series[key], pen=pg.mkPen(color, width=2), antialias=True
+                )
 
-    series = {
-        "x": x[0], "vx": x[1], "ax": x[2],
-        "y": y[0], "vy": y[1], "ay": y[2], "xy": y[0],
-        "alpha": alpha[0], "omega": alpha[1], "angular_acceleration": alpha[2],
-        "distance": distance, "speed": speed, "acceleration": acceleration,
-    }
-    for definitions_column in definitions:
-        for key, _, _, color in definitions_column:
-            horizontal = x[0] if key == "xy" else times
-            panels[key].plot.plot(
-                horizontal, series[key], pen=pg.mkPen(color, width=2), antialias=True
-            )
+    return tabs, draw
+
+
+def show_plots(values, total_time, optimal_velocity, limits, input_file):
+    app = pg.mkQApp("Bahnplots")
+    window = make_plot_window(input_file)
+    tabs, draw = make_plot_tabs(values, total_time, optimal_velocity, limits, window.font())
+    window.setCentralWidget(tabs)
+    window.show()
+    draw()
+    return app.exec()
+
+
+def show_variant_plots(results, limits, input_file):
+    app = pg.mkQApp("Bahnplots")
+    window = make_plot_window(input_file)
+    variant_tabs = QtWidgets.QTabWidget()
+    window.setCentralWidget(variant_tabs)
+
+    pending_plots = {}
+    for number, result in enumerate(results.values(), start=1):
+        tabs, draw = make_plot_tabs(*result, limits, window.font())
+        index = variant_tabs.addTab(tabs, f"Variante {number}")
+        pending_plots[index] = draw
+
+    def draw_variant(index):
+        draw = pending_plots.pop(index, None)
+        if draw is not None:
+            draw()
+
+    variant_tabs.currentChanged.connect(draw_variant)
+    window.show()
+    draw_variant(variant_tabs.currentIndex())
     return app.exec()

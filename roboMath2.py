@@ -621,17 +621,34 @@ def calculate_path(
     total_length: float,
     flags: CalculationFlags,
     limits: PathLimits = DEFAULT_PATH_LIMITS,
+    *,
+    check: bool = True,
 ):
     polynomial_pieces = make_polynomials(input_polynomial_pieces, total_length, flags)
+    if not polynomial_pieces:
+        raise ValueError("No polynomial pieces available for the selected variant.")
     optimal_velocity = calculate_intervals(polynomial_pieces, limits)
     if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
-        return calculate_path_variant_1_alpha_after(polynomial_pieces, optimal_velocity)
+        timed_pieces = make_variant_1_alpha_after_pieces(polynomial_pieces, optimal_velocity)
     elif(flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_1):
-        return calculate_path_variant_1_alpha_before(polynomial_pieces, optimal_velocity, limits)
-    elif(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_2):
-        return calculate_path_variant_2_alpha_after(polynomial_pieces, optimal_velocity, limits)
-    else: # flags == CalculationFlags.ALPHA_SPLINES_FIRST | CalculationFlags.VARIANT_2
-        pass  
+        timed_pieces = make_variant_1_alpha_before_pieces(polynomial_pieces, optimal_velocity)
+    else:
+        timed_pieces = make_variant_2_alpha_after_pieces(polynomial_pieces, optimal_velocity)
+
+    if check:
+        recheck_pieces = [piece.make_Rechecker_PolynomialPiece() for piece in timed_pieces]
+        max_factor = calculate_path_limit_scale(recheck_pieces, limits.path_velocity_max)
+        recheck_limits = replace(limits, path_velocity_max=max_factor)
+        factor = calculate_intervals(recheck_pieces, recheck_limits)
+        timed_pieces = [piece.rescale_time(factor) for piece in recheck_pieces]
+        optimal_velocity *= factor
+
+    rows = []
+    start_time = 0.0
+    for piece in timed_pieces:
+        rows.append(np.concatenate(([start_time], piece.get_coef())))
+        start_time += piece.duration
+    return rows, start_time, optimal_velocity
 
 def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, flags: CalculationFlags) -> list[AbstractPolynomialPiece]:
     polynomials_x = []
@@ -678,8 +695,10 @@ def remove_offset(input_polynomial_pieces: np.ndarray, total_length: float):
     lengths = np.diff(boundaries)   
     return lengths[2:-2]
 
-def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece], 
-                                         optimal_velocity: float) -> tuple[list[float], float, float]:
+def make_variant_1_alpha_after_pieces(
+    polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece],
+    optimal_velocity: float,
+) -> list[TimedPolynomialPiece]:
     timed_polynomial_pieces = []
     timed_polynomial_x = []
     timed_polynomial_y = []
@@ -702,19 +721,16 @@ def calculate_path_variant_1_alpha_after(polynomial_pieces: list[Variant_1_Alpha
         timed_polynomial_pieces.append(
             TimedPolynomialPiece(poly_x, poly_y, time)
         )
-    coef = []
-    last_time = 0.0
-    for i, spline in enumerate(make_alpha_splines(timed_polynomial_x, timed_polynomial_y, times)):
-        timed_polynomial_pieces[i].poly_alpha = spline
-        row = np.concatenate(([last_time], timed_polynomial_pieces[i].get_coef()))
-        coef.append(row)
-        time = timed_polynomial_pieces[i].duration + last_time
-        last_time = time
-    return coef, last_time, optimal_velocity
+    alpha_splines = make_alpha_splines(timed_polynomial_x, timed_polynomial_y, times)
+    for piece, spline in zip(timed_polynomial_pieces, alpha_splines):
+        piece.poly_alpha = spline
+    return timed_polynomial_pieces
 
-def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece], 
-                                         optimal_velocity: float, limits: PathLimits) -> tuple[list[float], float, float]:
-    rechecked_PolynomialPieces = []
+def make_variant_1_alpha_before_pieces(
+    polynomial_pieces: list[Variant_1_Alpha_Before_PolynomialPiece],
+    optimal_velocity: float,
+) -> list[TimedPolynomialPiece]:
+    timed_polynomial_pieces = []
     for polynomial_piece in polynomial_pieces:
         a_x = polynomial_piece.poly_x.coef[0]
         b_x = polynomial_piece.poly_x.coef[1] * optimal_velocity
@@ -732,26 +748,13 @@ def calculate_path_variant_1_alpha_before(polynomial_pieces: list[Variant_1_Alph
         poly_y = Polynomial([a_y, b_y, c_y, d_y])
         poly_alpha = Polynomial([a_alpha, b_alpha, c_alpha, d_alpha])
         time = polynomial_piece.length / optimal_velocity
-        timed_polynomial_piece = TimedPolynomialPiece(poly_x, poly_y, time, poly_alpha)
-        rechecked_PolynomialPieces.append(timed_polynomial_piece.make_Rechecker_PolynomialPiece())
-    scaled_path_velocity_max = calculate_path_limit_scale(rechecked_PolynomialPieces, limits.path_velocity_max)
-    recheck_limits = replace(limits, path_velocity_max=scaled_path_velocity_max)
-    optimal_velocity_factor = calculate_intervals(rechecked_PolynomialPieces, recheck_limits)
-    timed_polynomial_pieces = []
-    for i in range(len(rechecked_PolynomialPieces)):
-        timed_polynomial_piece = rechecked_PolynomialPieces[i].rescale_time(optimal_velocity_factor)
-        timed_polynomial_pieces.append(timed_polynomial_piece)
-    coef = []
-    last_time = 0.0
-    for i in range(len(polynomial_pieces)):
-        row = np.concatenate(([last_time], timed_polynomial_pieces[i].get_coef()))
-        coef.append(row)
-        time = timed_polynomial_pieces[i].duration + last_time
-        last_time = time
-    return coef, last_time, optimal_velocity * optimal_velocity_factor    
+        timed_polynomial_pieces.append(TimedPolynomialPiece(poly_x, poly_y, time, poly_alpha))
+    return timed_polynomial_pieces
 
-def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece], optimal_velocity: float,
-    limits: PathLimits) -> tuple[list[np.ndarray], float, float]:
+def make_variant_2_alpha_after_pieces(
+    polynomial_pieces: list[Variant_2_Alpha_After_PolynomialPiece],
+    optimal_velocity: float,
+) -> list[TimedPolynomialPiece]:
     times = [0.0]
     positions_x = []
     positions_y = []
@@ -794,27 +797,12 @@ def calculate_path_variant_2_alpha_after(polynomial_pieces: list[Variant_2_Alpha
         timed_polynomial_y,
         durations
     )
-    rechecked_polynomial_pieces = []
-    for i in range(len(durations)):
-        timed_piece = TimedPolynomialPiece(
-            timed_polynomial_x[i],
-            timed_polynomial_y[i],
-            durations[i],
-            timed_polynomial_alpha[i],
+    return [
+        TimedPolynomialPiece(poly_x, poly_y, duration, poly_alpha)
+        for poly_x, poly_y, duration, poly_alpha in zip(
+            timed_polynomial_x, timed_polynomial_y, durations, timed_polynomial_alpha
         )
-        rechecked_polynomial_pieces.append(timed_piece.make_Rechecker_PolynomialPiece())
-    scaled_path_velocity_max = calculate_path_limit_scale(
-        rechecked_polynomial_pieces, limits.path_velocity_max
-    )
-    recheck_limits = replace(limits, path_velocity_max=scaled_path_velocity_max)
-    optimal_velocity_factor = calculate_intervals(rechecked_polynomial_pieces, recheck_limits)
-    coef = []
-    last_time = 0.0
-    for piece in rechecked_polynomial_pieces:
-        timed_piece = piece.rescale_time(optimal_velocity_factor)
-        coef.append(np.concatenate(([last_time], timed_piece.get_coef())))
-        last_time += timed_piece.duration
-    return coef, last_time, optimal_velocity * optimal_velocity_factor
+    ]
 
 def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece], limits: PathLimits) -> float:
     final_interval = P.closed(0, limits.path_velocity_max)
@@ -853,11 +841,8 @@ def calculate_intervals(polynomial_pieces: list[AbstractPolynomialPiece], limits
         )
         final_interval = final_interval & piece_interval
     if final_interval.empty or final_interval.upper <= 0:
-        optimal_velocity = 0.0
-        raise("No valid velocity found.")
-    else:
-        optimal_velocity = final_interval.upper
-    return optimal_velocity
+        raise ValueError("No positive value satisfies the movement limits.")
+    return final_interval.upper
 
 def make_alpha_splines(poly_x: list[Polynomial], poly_y: list[Polynomial], interpolation_point: list[float]) -> list[Polynomial]:
     piece_times = []

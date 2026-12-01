@@ -7,6 +7,9 @@ from excel_io import load_path, save_path
 from roboMath2 import DEFAULT_PATH_LIMITS, calculate_path, string_to_CalculationFlags
 
 
+VARIANTS = ("variant1", "variant2", "variant3")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read and export path data from Excel.")
     parser.add_argument("inputfile", type=Path, help="Input Excel file/path")
@@ -16,25 +19,57 @@ def main() -> int:
         required=False
     )
     parser.add_argument(
-        "variant", type=str, nargs="?", default="variant2",
-        choices=["variant1", "variant2", "variant3"],
+        "variant", nargs="?", choices=VARIANTS,
+        help="Variant to calculate (default: variant2)",
     )
+    parser.add_argument("-all", "--all", action="store_true", help="Calculate all three variants")
+    check_options = parser.add_mutually_exclusive_group()
+    check_options.add_argument(
+        "-yes-check", "--yes-check", dest="check", action="store_true",
+        help="Check and rescale the final trajectory (default)",
+    )
+    check_options.add_argument(
+        "-no-check", "--no-check", dest="check", action="store_false",
+        help="Skip the final trajectory check and rescaling",
+    )
+    parser.set_defaults(check=True)
     args = parser.parse_args()
-    try:
-        if args.inputfile.resolve() == args.output.resolve() or (
-            args.output.exists() and args.inputfile.samefile(args.output)
-        ):
-            raise ValueError("Input and output files must be different.")
-        segments, total_length = load_path(args.inputfile)
-        flags = string_to_CalculationFlags(args.variant)
-        limits = DEFAULT_PATH_LIMITS
-        values, total_time, optimal_velocity = calculate_path(segments, total_length, flags, limits)
-        save_path(args.output, values, total_time, optimal_velocity)
-        from plotter import show_plots
+    if args.all and args.variant is not None:
+        parser.error("-all cannot be combined with an explicit variant")
 
-        return show_plots(
-            values, total_time, optimal_velocity, limits, args.inputfile
-        )
+    if args.all:
+        outputs = {
+            variant: args.output.with_name(f"{args.output.stem}_{variant}{args.output.suffix}")
+            for variant in VARIANTS
+        }
+    else:
+        outputs = {args.variant or "variant2": args.output}
+
+    try:
+        for output in outputs.values():
+            if args.inputfile.resolve() == output.resolve() or (
+                args.inputfile.exists() and output.exists() and args.inputfile.samefile(output)
+            ):
+                raise ValueError("Input and output files must be different.")
+        segments, total_length = load_path(args.inputfile)
+        limits = DEFAULT_PATH_LIMITS
+        results = {}
+        for variant in outputs:
+            flags = string_to_CalculationFlags(variant)
+            try:
+                results[variant] = calculate_path(
+                    segments, total_length, flags, limits, check=args.check,
+                )
+            except ValueError as error:
+                raise ValueError(f"{variant}: {error}") from error
+        for variant, output in outputs.items():
+            save_path(output, *results[variant])
+
+        from plotter import show_plots, show_variant_plots
+
+        if args.all:
+            return show_variant_plots(results, limits, args.inputfile)
+        return show_plots(*next(iter(results.values())), limits, args.inputfile)
     except (ValueError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
