@@ -191,16 +191,23 @@ def plot_sampled_path(plot, path, name, pen):
     )
 
 
+MIN_DISPLAYED_DEVIATION_M = 1e-9
+
+
+def format_path_deviation(metres):
+    if metres < MIN_DISPLAYED_DEVIATION_M:
+        return "&lt; 0,001 µm"
+    return "≈ " + f"{metres * 1e6:.3f}".replace(".", ",") + " µm"
+
+
 def draw_path_comparison(panel, reference, calculated):
     deviation, endpoints = max(
         (directed_path_deviation(reference, calculated),
          directed_path_deviation(calculated, reference)),
         key=lambda result: result[0],
     )
-    deviation_mm = deviation * 1000
-    value = f"≈ {deviation_mm:.6g} mm" if deviation_mm >= 1e-6 else "&lt; 0.000001 mm"
     panel.plot.setTitle(
-        f"Vergleich mit der Excel-Bahn<br>Max. geometrische Abweichung {value}",
+        f"Vergleich mit der Eingabebahn<br>Max. geometrische Abweichung {format_path_deviation(deviation)}",
         color="#202020", size="13pt", bold=True,
     )
     title = panel.plot.getPlotItem().titleLabel
@@ -211,7 +218,7 @@ def draw_path_comparison(panel, reference, calculated):
     checkboxes = []
     panel.plot.addLegend(labelTextColor="#202020")
     for name, path, color, style in (
-        ("Excel-Bahn", reference, "#1f77b4", QtCore.Qt.PenStyle.SolidLine),
+        ("Eingabebahn", reference, "#1f77b4", QtCore.Qt.PenStyle.SolidLine),
         ("Berechnete Bahn", calculated, "#d97800", QtCore.Qt.PenStyle.DashLine),
     ):
         curve = plot_sampled_path(panel.plot, path, name, pg.mkPen(color, width=2, style=style))
@@ -223,7 +230,7 @@ def draw_path_comparison(panel, reference, calculated):
     controls.addStretch()
     panel.controls.setVisible(panel.toggle.isChecked())
 
-    if deviation_mm >= 1e-6:
+    if deviation >= MIN_DISPLAYED_DEVIATION_M:
         marker = pg.PlotDataItem(
             *endpoints.T, pen=pg.mkPen("#7b3fa1", width=3),
             symbol="o", symbolSize=8, symbolBrush="#7b3fa1",
@@ -340,7 +347,7 @@ def plot_specs(limits, include_reference):
     )
     if include_reference:
         left, right = definitions
-        comparison = ("xy_comparison", "Vergleich mit der Excel-Bahn", "Y [m]", None)
+        comparison = ("xy_comparison", "Vergleich mit der Eingabebahn", "Y [m]", None)
         definitions = (left, right[:4] + (comparison,) + right[4:])
     return definitions, axis_limits
 
@@ -455,10 +462,14 @@ def make_variant_comparison(results, limits, font, reference_path):
 
     overview = pg.GraphicsLayoutWidget()
     overview.setBackground("w")
-    views.addTab(overview, "Achsgrenzen")
+    overview.setMinimumHeight(680)
+    overview_scroll = QtWidgets.QScrollArea()
+    overview_scroll.setWidgetResizable(True)
+    overview_scroll.setWidget(overview)
+    views.addTab(overview_scroll, "Achsgrenzen")
     overview_plots = {}
     duration = max(result[1] for result in results.values())
-    for index, key in enumerate(("vx", "vy", "ax", "ay")):
+    for index, key in enumerate(("vx", "vy", "ax", "ay", "omega", "angular_acceleration")):
         title, lower, upper, unit = axis_limits[key]
         plot = overview.addPlot(row=index // 2, col=index % 2)
         plot.setTitle(title, color="#202020")
@@ -521,8 +532,8 @@ def make_variant_comparison(results, limits, font, reference_path):
                 deviation = max(
                     directed_path_deviation(reference_path, calculated)[0],
                     directed_path_deviation(calculated, reference_path)[0],
-                ) * 1000
-                value = f"{deviation:.6g} mm" if deviation >= 1e-6 else "&lt; 0.000001 mm"
+                )
+                value = format_path_deviation(deviation)
                 items.append(plot_sampled_path(
                     panels["xy_comparison"].plot, calculated, f"{name} ({value})", pen,
                 ))
