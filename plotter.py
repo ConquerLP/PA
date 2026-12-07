@@ -9,7 +9,6 @@ from scipy.spatial import cKDTree
 
 from roboMath2 import remove_offset
 
-
 class PlotPanel(QtWidgets.QWidget):
     def __init__(self, title, horizontal, vertical, readout, y_unit=""):
         super().__init__()
@@ -160,8 +159,6 @@ def directed_path_deviation(source, target):
     midpoints = cKDTree((starts + ends) / 2)
     vertices = cKDTree(target.reshape(-1, 2))
     upper_bounds, _ = vertices.query(points)
-    # A segment that can improve the vertex distance must have its midpoint
-    # within that distance plus half the segment length.
     tolerance = 8 * np.finfo(float).eps * max(1.0, np.abs(target).max())
     radii = upper_bounds + half_lengths.max() + tolerance
     candidates_by_point = midpoints.query_ball_point(points, radii)
