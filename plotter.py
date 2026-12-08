@@ -1,4 +1,5 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from numpy.polynomial import Polynomial
@@ -355,6 +356,7 @@ def make_plot_panels(definitions, grid, readout, toggle_all):
         for row, (key, title, vertical, _) in enumerate(definitions_column):
             horizontal = "X [m]" if key in ("xy", "xy_comparison") else "Zeit [s]"
             panel = PlotPanel(title, horizontal, vertical, readout, y_unit="°" if key == "alpha" else "")
+            panel.setObjectName(key)
             panels[key] = panel
             grid.addWidget(panel, row, column, QtCore.Qt.AlignmentFlag.AlignTop)
             panel.mouse_connection = pg.SignalProxy(
@@ -458,6 +460,7 @@ def make_variant_comparison(results, limits, font, reference_path):
     )
 
     overview = pg.GraphicsLayoutWidget()
+    overview.setObjectName("axis_limits_overview")
     overview.setBackground("w")
     overview.setMinimumHeight(680)
     overview_scroll = QtWidgets.QScrollArea()
@@ -547,6 +550,103 @@ def make_variant_comparison(results, limits, font, reference_path):
     return comparison, draw
 
 
+
+def save_plot_image(widget, path, width=1050):
+    original_size = widget.size()
+    try:
+        widget.resize(max(width, original_size.width()), original_size.height())
+        image = QtGui.QPixmap(widget.size() * 2)
+        image.setDevicePixelRatio(2.0)
+        image.fill(QtGui.QColor("white"))
+        QtWidgets.QWidget.render(widget, image)
+        if not image.save(str(path), "PNG"):
+            raise OSError(f"Die Grafik konnte nicht gespeichert werden: {path.name}")
+    finally:
+        widget.resize(original_size)
+
+
+def export_plot_view(view, directory):
+    directory.mkdir()
+    tabs = view if isinstance(view, QtWidgets.QTabWidget) else view.findChild(QtWidgets.QTabWidget)
+    current_tab = tabs.currentIndex()
+    tabs.setCurrentIndex(0)
+    panels = view.findChildren(PlotPanel)
+    collapsed = [panel for panel in panels if not panel.toggle.isChecked()]
+    unchecked = [box for box in view.findChildren(QtWidgets.QCheckBox) if not box.isChecked()]
+    try:
+        for panel in collapsed:
+            panel.toggle.setChecked(True)
+        for box in unchecked:
+            box.setChecked(True)
+        QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        for panel in panels:
+            panel.clear_coordinates()
+            save_plot_image(panel.plot, directory / f"{panel.objectName()}.png")
+
+        overview = view.findChild(pg.GraphicsLayoutWidget, "axis_limits_overview")
+        if overview is not None:
+            tabs.setCurrentIndex(1)
+            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            save_plot_image(overview, directory / "achsgrenzen_uebersicht.png")
+        return len(panels) + (overview is not None)
+    finally:
+        for box in unchecked:
+            box.setChecked(False)
+        for panel in collapsed:
+            panel.toggle.setChecked(False)
+        tabs.setCurrentIndex(current_tab)
+
+
+def add_plot_export_button(window, input_file, tabs, *, all_variants=False):
+    toolbar = window.addToolBar("Grafikexport")
+    toolbar.setMovable(False)
+    button = QtWidgets.QPushButton("Grafiken exportieren")
+    toolbar.addWidget(button)
+
+    def export():
+        destination = QtWidgets.QFileDialog.getExistingDirectory(
+            window, "Zielordner f?r die Grafiken w?hlen", str(Path(input_file).resolve().parent)
+        )
+        if not destination:
+            return
+
+        destination = Path(destination)
+        name = f"{Path(input_file).stem}_grafiken"
+        original_tab = tabs.currentIndex()
+        button.setEnabled(False)
+        try:
+            with TemporaryDirectory(prefix=".grafiken-", dir=destination) as temporary:
+                staging = Path(temporary) / "export"
+                staging.mkdir()
+                count = 0
+                if all_variants:
+                    for index in range(tabs.count()):
+                        # Selecting the tab also draws any plots that have not been opened yet.
+                        tabs.setCurrentIndex(index)
+                        folder = tabs.tabText(index).lower().replace(" ", "_")
+                        count += export_plot_view(tabs.widget(index), staging / folder)
+                else:
+                    count = export_plot_view(tabs, staging / "diagramme")
+
+                output = destination / name
+                suffix = 2
+                while output.exists():
+                    output = destination / f"{name}_{suffix}"
+                    suffix += 1
+                staging.rename(output)
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(window, "Grafikexport fehlgeschlagen", str(error))
+        else:
+            QtWidgets.QMessageBox.information(
+                window, "Grafiken exportiert", f"{count} PNG-Dateien gespeichert in:\n{output}"
+            )
+        finally:
+            tabs.setCurrentIndex(original_tab)
+            button.setEnabled(True)
+
+    button.clicked.connect(export)
+
+
 def show_plots(values, total_time, optimal_velocity, limits, input_file, reference_path=None):
     app = pg.mkQApp("Bahnplots")
     window = make_plot_window(input_file)
@@ -554,6 +654,7 @@ def show_plots(values, total_time, optimal_velocity, limits, input_file, referen
         values, total_time, optimal_velocity, limits, window.font(), reference_path
     )
     window.setCentralWidget(tabs)
+    add_plot_export_button(window, input_file, tabs)
     window.show()
     draw()
     return app.exec()
@@ -581,6 +682,7 @@ def show_variant_plots(results, limits, input_file, reference_path=None):
             draw()
 
     variant_tabs.currentChanged.connect(draw_variant)
+    add_plot_export_button(window, input_file, variant_tabs, all_variants=True)
     window.show()
     draw_variant(variant_tabs.currentIndex())
     return app.exec()

@@ -592,7 +592,7 @@ def calculate_path_limit_scale(rechecked_polynomial_pieces: list[Rechecker_Polyn
     max_speed = math.sqrt(max_speed_squared)
     if max_speed == 0.0:
         return 1.0
-    return min(1.0, path_velocity_max / max_speed)    
+    return path_velocity_max / max_speed    
 
 class TimedPolynomialPiece:
     poly_x: Polynomial
