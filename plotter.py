@@ -41,7 +41,6 @@ class PlotPanel(QtWidgets.QWidget):
         plot_item.layout.setContentsMargins(18, 10, 24, 14)
         plot_item.hideButtons()
         self.plot.getViewBox().setBorder(pg.mkPen("#454545"))
-        self.plot.setTitle(title, color="#202020", size="15pt", bold=True)
 
         label_style = {"font-size": "12pt", "font-weight": "bold"}
         self.plot.setLabel("bottom", horizontal, **label_style)
@@ -180,13 +179,123 @@ def directed_path_deviation(source, target):
     return np.sqrt(maximum), endpoints
 
 
-def plot_sampled_path(plot, path, name, pen):
+def visible_extrema(x, y, times, ranges, connect):
+    finite = np.isfinite(x) & np.isfinite(y)
+    visible = finite.copy()
+    for data, (low, high) in zip((x, y), ranges):
+        visible &= (data >= low) & (data <= high)
+
+    # Clip segments that touch the viewport edge, including segments with
+    # both endpoints outside it.
+    crossing = finite[:-1] & finite[1:] & ~(visible[:-1] & visible[1:])
+    if connect is not None:
+        crossing &= connect[:-1]
+    for data, (low, high) in zip((x, y), ranges):
+        crossing &= ((np.maximum(data[:-1], data[1:]) >= low)
+                     & (np.minimum(data[:-1], data[1:]) <= high))
+    indices = np.flatnonzero(crossing)
+    entry = np.zeros(indices.size)
+    leave = np.ones(indices.size)
+    for data, (low, high) in zip((x, y), ranges):
+        start = data[indices]
+        delta = data[indices + 1] - start
+        moving = delta != 0
+        a = (low - start[moving]) / delta[moving]
+        b = (high - start[moving]) / delta[moving]
+        entry[moving] = np.maximum(entry[moving], np.minimum(a, b))
+        leave[moving] = np.minimum(leave[moving], np.maximum(a, b))
+    valid = entry <= leave
+    indices = np.tile(indices[valid], 2)
+    fractions = np.concatenate((entry[valid], leave[valid]))
+    columns = (x, y) if times is None else (x, y, times)
+    points = [
+        np.concatenate((data[visible], data[indices] + fractions * (data[indices + 1] - data[indices])))
+        for data in columns
+    ]
+    values = points[1]
+    if not values.size:
+        return []
+    low, high = values.argmin(), values.argmax()
+    extrema = [("Minimum", low), ("Maximum", high)]
+    if values[low] == values[high]:
+        extrema = [("Minimum / Maximum", low)]
+    return [(name, [column[index] for column in points]) for name, index in extrema]
+
+
+class PlotExtrema:
+    def __init__(self, plot, unit):
+        self.plot = plot
+        self.unit = unit
+        self.curves = []
+        self.markers = pg.ScatterPlotItem(
+            size=12, pen=None, brush=None, hoverable=True,
+            hoverPen=None, hoverBrush=None, tip=lambda x, y, data: data,
+        )
+        self.markers.setZValue(20)
+        plot.addItem(self.markers, ignoreBounds=True)
+        self.timer = QtCore.QTimer(self.markers)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.update)
+        plot.getViewBox().sigRangeChanged.connect(self.schedule)
+
+    def plot_curve(self, x, y, times, pen, name="", connect=None, symbol=None, phase=0.5):
+        legend_symbols = {"o": "○", "s": "□", "d": "◇", "+": "+"}
+        legend_name = f"{legend_symbols[symbol]}  {name}" if name and symbol else name or None
+        curve = self.plot.plot(
+            x, y, pen=pen, name=legend_name,
+            connect="auto" if connect is None else connect, antialias=True,
+        )
+        symbols = None
+        if symbol is not None:
+            symbols = pg.ScatterPlotItem(
+                symbol=symbol, size=9, pen=pg.mkPen(pen.color(), width=2), brush="w",
+            )
+            symbols.setZValue(10)
+            self.plot.addItem(symbols, ignoreBounds=True)
+        self.curves.append((curve, x, y, times, name, connect, symbols, phase))
+        curve.visibleChanged.connect(self.schedule)
+        self.schedule()
+        return curve
+
+    def schedule(self, *_):
+        self.timer.start(0)
+
+    def update(self):
+        spots = []
+        ranges = self.plot.getViewBox().viewRange()
+        (left, right), (bottom, top) = ranges
+        marker_count = max(1, int(self.plot.getViewBox().width() / 80))
+        for curve, x, y, times, name, connect, symbols, phase in self.curves:
+            shown = curve.isVisible()
+            if symbols is not None:
+                symbols.setVisible(shown)
+            if not shown:
+                continue
+            if symbols is not None:
+                indices = np.flatnonzero(
+                    (x >= left) & (x <= right) & (y >= bottom) & (y <= top)
+                )
+                count = min(marker_count, indices.size)
+                if count:
+                    positions = (np.arange(count) + phase) * indices.size / count
+                    indices = indices[positions.astype(int)]
+                symbols.setData(x=x[indices], y=y[indices])
+            for label, (px, py, *time) in visible_extrema(x, y, times, ranges, connect):
+                text = f"{label}: {py:.9g} {self.unit}"
+                if time:
+                    text += f" bei t = {time[0]:.9g} s"
+                if name:
+                    text = f"{name}: {text}"
+                spots.append({"pos": (px, py), "data": text})
+        self.markers.setData(spots=spots)
+
+
+def plot_sampled_path(extrema, path, name, pen, times=None, symbol=None, phase=0.5):
     connect = np.ones(path.shape[:2], dtype=bool)
     connect[:, -1] = False
-    return plot.plot(
-        *path.reshape(-1, 2).T, connect=connect.ravel(), name=name,
-        pen=pen, antialias=True,
-    )
+    x, y = path.reshape(-1, 2).T
+    connect = connect.ravel()
+    return extrema.plot_curve(x, y, times, pen, name, connect, symbol, phase)
 
 
 MIN_DISPLAYED_DEVIATION_M = 1e-9
@@ -194,32 +303,65 @@ MIN_DISPLAYED_DEVIATION_M = 1e-9
 
 def format_path_deviation(metres):
     if metres < MIN_DISPLAYED_DEVIATION_M:
-        return "&lt; 0,001 µm"
+        return "< 0,001 µm"
     return "≈ " + f"{metres * 1e6:.3f}".replace(".", ",") + " µm"
 
 
-def draw_path_comparison(panel, reference, calculated):
-    deviation, endpoints = max(
+def maximum_path_deviation(reference, calculated):
+    return max(
         (directed_path_deviation(reference, calculated),
          directed_path_deviation(calculated, reference)),
         key=lambda result: result[0],
     )
-    panel.plot.setTitle(
-        f"Vergleich mit der Eingabebahn<br>Max. geometrische Abweichung {format_path_deviation(deviation)}",
-        color="#202020", size="13pt", bold=True,
+
+
+def add_deviation_marker(plot, deviation, endpoints, color="#7b3fa1"):
+    marker = pg.PlotDataItem(
+        *endpoints.T, pen=pg.mkPen(color, width=3),
+        symbol="o", symbolSize=8, symbolBrush=color,
     )
-    title = panel.plot.getPlotItem().titleLabel
-    title.setMaximumHeight(55)
-    title.setMinimumHeight(55)
+    label = pg.TextItem(
+        text=format_path_deviation(deviation), color=color,
+        fill=pg.mkBrush(255, 255, 255, 240),
+    )
+    marker.setZValue(12)
+    label.setZValue(15)
+    plot.addItem(marker, ignoreBounds=True)
+    plot.addItem(label, ignoreBounds=True)
+
+    view = plot.getViewBox()
+    x, y = endpoints.mean(axis=0)
+
+    def place_label(*_):
+        (left, right), (bottom, top) = view.viewRange()
+        pixel_x, pixel_y = view.viewPixelSize()
+        box = label.textItem.boundingRect()
+        gap = 22
+        on_right = (right - x) >= (box.width() + gap) * pixel_x or x < left
+        below = (y - bottom) >= (box.height() + gap) * pixel_y or y > top
+        label.setAnchor((0 if on_right else 1, 0 if below else 1))
+        label.setPos(
+            x + (gap if on_right else -gap) * pixel_x,
+            y + (-gap if below else gap) * pixel_y,
+        )
+
+    view.sigRangeChanged.connect(place_label)
+    view.sigResized.connect(place_label)
+    place_label()
+    return marker, label
+
+
+def draw_path_comparison(panel, reference, calculated, times):
+    deviation, endpoints = maximum_path_deviation(reference, calculated)
     controls = QtWidgets.QHBoxLayout(panel.controls)
     controls.setContentsMargins(0, 0, 0, 0)
     checkboxes = []
-    panel.plot.addLegend(labelTextColor="#202020")
-    for name, path, color, style in (
-        ("Eingabebahn", reference, "#1f77b4", QtCore.Qt.PenStyle.SolidLine),
-        ("Berechnete Bahn", calculated, "#d97800", QtCore.Qt.PenStyle.DashLine),
+    add_plot_legend(panel.plot.getPlotItem(), columns=2)
+    for name, path, path_times, pen in (
+        ("Eingabebahn", reference, None, pg.mkPen("#1f77b4", width=2)),
+        ("Berechnete Bahn", calculated, times, pg.mkPen("#b84c00", width=2)),
     ):
-        curve = plot_sampled_path(panel.plot, path, name, pg.mkPen(color, width=2, style=style))
+        curve = plot_sampled_path(panel.extrema, path, name, pen, path_times)
         checkbox = QtWidgets.QCheckBox(name)
         checkbox.setChecked(True)
         checkbox.toggled.connect(curve.setVisible)
@@ -228,31 +370,67 @@ def draw_path_comparison(panel, reference, calculated):
     controls.addStretch()
     panel.controls.setVisible(panel.toggle.isChecked())
 
-    if deviation >= MIN_DISPLAYED_DEVIATION_M:
-        marker = pg.PlotDataItem(
-            *endpoints.T, pen=pg.mkPen("#7b3fa1", width=3),
-            symbol="o", symbolSize=8, symbolBrush="#7b3fa1",
+    marker_items = add_deviation_marker(panel.plot, deviation, endpoints)
+
+    def update_marker():
+        visible = all(checkbox.isChecked() for checkbox in checkboxes)
+        for item in marker_items:
+            item.setVisible(visible)
+
+    for checkbox in checkboxes:
+        checkbox.toggled.connect(update_marker)
+
+
+def add_plot_legend(plot, columns=3):
+    legend = plot.addLegend(offset=None, labelTextColor="#202020", colCount=columns, frame=False)
+    legend.setParentItem(plot)
+    layout = plot.layout
+    layout.addItem(legend, layout.rowCount(), 0, 1, layout.columnCount())
+    layout.setAlignment(legend, QtCore.Qt.AlignmentFlag.AlignLeft)
+
+
+def add_limits(plot, upper, unit, font, lower=None, upper_title="Obergrenze"):
+    limits = [(upper_title, upper, True)]
+    if lower is not None:
+        limits.append(("Untergrenze", lower, False))
+
+    view = plot.getViewBox()
+    pen = pg.mkPen("#b65342", width=2, dash=[4, 2.5], cosmetic=True)
+    labels = []
+    for title, value, is_upper in limits:
+        line = pg.InfiniteLine(pos=value, angle=0, pen=pen, hoverPen=pen)
+        line.setZValue(8)
+        plot.addItem(line)
+
+        label = pg.TextItem(
+            text=f"{title}: {value:.9g} {unit}", color="#914334",
+            anchor=(1, 0 if is_upper else 1), fill=pg.mkBrush("white"),
         )
-        panel.plot.addItem(marker, ignoreBounds=True)
+        label.setFont(font)
+        label.setZValue(25)
+        plot.addItem(label, ignoreBounds=True)
+        labels.append((label, value, is_upper))
 
-        def update_marker():
-            marker.setVisible(all(checkbox.isChecked() for checkbox in checkboxes))
+    def place_labels(*_):
+        (_, right), (bottom, top) = view.viewRange()
+        pixel_x, pixel_y = view.viewPixelSize()
+        x = right - 10 * pixel_x
+        inset = 8 * pixel_y
+        for label, value, is_upper in labels:
+            height = label.textItem.boundingRect().height() * pixel_y
+            if is_upper:
+                y = top - inset
+                if y - height - inset < value <= top:
+                    y = value - inset
+            else:
+                y = bottom + inset
+                if bottom <= value < y + height + inset:
+                    y = value + inset
+            label.setPos(x, y)
 
-        for checkbox in checkboxes:
-            checkbox.toggled.connect(update_marker)
-
-
-def add_limit_line(plot, value, title, unit, font, label_above=False):
-    anchor = (0.5, 1 if label_above else 0)
-    line = pg.InfiniteLine(
-        pos=value,
-        angle=0,
-        pen=pg.mkPen("#b65342", style=QtCore.Qt.PenStyle.DashLine),
-        label=f"{title}: {value:.9g} {unit}",
-        labelOpts={"position": 0.5, "color": "#914334", "anchors": (anchor, anchor)},
-    )
-    line.label.setFont(font)
-    plot.addItem(line)
+    view.sigRangeChanged.connect(place_labels)
+    view.sigResized.connect(place_labels)
+    place_labels()
 
 
 def result_tab(total_time, optimal_velocity, limits, axis_limits):
@@ -339,8 +517,8 @@ def plot_specs(limits, include_reference):
             ("ay", "Y-Beschleunigung", "Beschleunigung [m/s²]", "#d97800"),
             ("xy", "X/Y-Bahn", "Y [m]", "#25823b"),
             ("distance", "Weglänge", "Weglänge [m]", "#25823b"),
-            ("speed", "Bahngeschwindigkeit", "Geschwindigkeit [m/s]", "#1f77b4"),
-            ("acceleration", "Tangentialbeschleunigung", "Beschleunigung [m/s²]", "#d97800"),
+            ("speed", "Bahngeschwindigkeit", "Bahngeschwindigkeit [m/s]", "#1f77b4"),
+            ("acceleration", "Bahnbeschleunigung", "Bahnnbschleunigung [m/s²]", "#d97800"),
         ),
     )
     if include_reference:
@@ -356,6 +534,7 @@ def make_plot_panels(definitions, grid, readout, toggle_all):
         for row, (key, title, vertical, _) in enumerate(definitions_column):
             horizontal = "X [m]" if key in ("xy", "xy_comparison") else "Zeit [s]"
             panel = PlotPanel(title, horizontal, vertical, readout, y_unit="°" if key == "alpha" else "")
+            panel.extrema = PlotExtrema(panel.plot, vertical.rsplit("[", 1)[1].rstrip("]"))
             panel.setObjectName(key)
             panels[key] = panel
             grid.addWidget(panel, row, column, QtCore.Qt.AlignmentFlag.AlignTop)
@@ -400,7 +579,9 @@ def plot_series(values, total_time, sample_count):
 def sample_calculated_path(values, total_time):
     rows = np.asarray(values, dtype=float)
     durations = np.diff(np.append(rows[:, 0], total_time))
-    return sample_xy_segments(rows[:, 1:9].reshape(-1, 2, 4), durations)
+    path = sample_xy_segments(rows[:, 1:9].reshape(-1, 2, 4), durations)
+    times = rows[:, :1] + durations[:, None] * np.linspace(0.0, 1.0, path.shape[1])
+    return path, times.ravel()
 
 
 def make_plot_tabs(values, total_time, optimal_velocity, limits, font, reference_path=None):
@@ -413,10 +594,9 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font, reference
     panels = make_plot_panels(definitions, grid, readout, toggle_all)
     for key, (_, lower, upper, unit) in axis_limits.items():
         plot = panels[key].plot
-        add_limit_line(plot, lower, "Untergrenze", unit, font, label_above=True)
-        add_limit_line(plot, upper, "Obergrenze", unit, font)
-    add_limit_line(
-        panels["speed"].plot, optimal_velocity, "Maximale Geschwindigkeit", "m/s", font
+        add_limits(plot, upper, unit, font, lower=lower)
+    add_limits(
+        panels["speed"].plot, optimal_velocity, "m/s", font, upper_title="Maximale Geschwindigkeit"
     )
     tabs.addTab(result_tab(total_time, optimal_velocity, limits, axis_limits), "Ergebnis")
 
@@ -428,12 +608,11 @@ def make_plot_tabs(values, total_time, optimal_velocity, limits, font, reference
                 if key == "xy_comparison":
                     continue
                 horizontal = series["x"] if key == "xy" else times
-                panels[key].plot.plot(
-                    horizontal, series[key], pen=pg.mkPen(color, width=2), antialias=True
-                )
+                panel = panels[key]
+                panel.extrema.plot_curve(horizontal, series[key], times, pg.mkPen(color, width=2))
         if reference_path is not None:
-            calculated = sample_calculated_path(values, total_time)
-            draw_path_comparison(panels["xy_comparison"], reference_path, calculated)
+            calculated, path_times = sample_calculated_path(values, total_time)
+            draw_path_comparison(panels["xy_comparison"], reference_path, calculated, path_times)
 
     return tabs, draw
 
@@ -450,14 +629,11 @@ def make_variant_comparison(results, limits, font, reference_path):
     _, toggle_all, grid, readout = make_plot_grid(diagrams)
     definitions, axis_limits = plot_specs(limits, reference_path is not None)
     panels = make_plot_panels(definitions, grid, readout, toggle_all)
-    for panel in panels.values():
-        panel.plot.addLegend(labelTextColor="#202020")
+    for key, panel in panels.items():
+        add_plot_legend(panel.plot.getPlotItem(), columns=2 if key == "xy_comparison" else 3)
     for key, (_, lower, upper, unit) in axis_limits.items():
-        add_limit_line(panels[key].plot, lower, "Untergrenze", unit, font, label_above=True)
-        add_limit_line(panels[key].plot, upper, "Obergrenze", unit, font)
-    add_limit_line(
-        panels["speed"].plot, limits.path_velocity_max, "Obergrenze", "m/s", font
-    )
+        add_limits(panels[key].plot, upper, unit, font, lower=lower)
+    add_limits(panels["speed"].plot, limits.path_velocity_max, "m/s", font)
 
     overview = pg.GraphicsLayoutWidget()
     overview.setObjectName("axis_limits_overview")
@@ -472,8 +648,7 @@ def make_variant_comparison(results, limits, font, reference_path):
     for index, key in enumerate(("vx", "vy", "ax", "ay", "omega", "angular_acceleration")):
         title, lower, upper, unit = axis_limits[key]
         plot = overview.addPlot(row=index // 2, col=index % 2)
-        plot.setTitle(title, color="#202020")
-        plot.setLabel("left", f"[{unit}]", color="#202020")
+        plot.setLabel("left", f"{title} [{unit}]", color="#202020")
         plot.setLabel("bottom", "Zeit [s]", color="#202020")
         plot.showGrid(x=True, y=True, alpha=0.2)
         plot.hideButtons()
@@ -482,15 +657,16 @@ def make_variant_comparison(results, limits, font, reference_path):
             axis.setTextPen("#202020")
             axis.enableAutoSIPrefix(False)
         if index == 0:
-            plot.addLegend(labelTextColor="#202020")
+            add_plot_legend(plot)
         plot.setXRange(0, duration, padding=0.03)
         plot.setYRange(lower, upper, padding=0.1)
-        overview_plots[key] = plot
+        add_limits(plot, upper, unit, font, lower=lower)
+        overview_plots[key] = PlotExtrema(plot, unit)
 
     styles = (
-        ("#175886", QtCore.Qt.PenStyle.SolidLine),
-        ("#a64b00", QtCore.Qt.PenStyle.DashLine),
-        ("#623b93", QtCore.Qt.PenStyle.DashDotLine),
+        (pg.mkPen("#0047a8", width=2), "o", 0.20),
+        (pg.mkPen("#b84c00", width=2), "s", 0.45),
+        (pg.mkPen("#a00058", width=2), "d", 0.70),
     )
 
     def add_visibility_control(name, items):
@@ -503,49 +679,51 @@ def make_variant_comparison(results, limits, font, reference_path):
 
         checkbox.toggled.connect(set_visibility)
         visibility.addWidget(checkbox)
+        return checkbox
 
     def draw():
         sample_count = max(2, 2 * panels["x"].plot.viewport().width())
         if reference_path is not None:
+            path_panel = panels["xy_comparison"]
             reference = plot_sampled_path(
-                panels["xy_comparison"].plot, reference_path, "Eingabebahn",
-                pg.mkPen("#454545", width=2, style=QtCore.Qt.PenStyle.DotLine),
+                path_panel.extrema, reference_path, "Eingabebahn",
+                pg.mkPen("#454545", width=2), symbol="+", phase=0.95,
             )
-            add_visibility_control("Eingabebahn", [reference])
+            reference_checkbox = add_visibility_control("Eingabebahn", [reference])
 
-        for number, ((values, total_time, _), (color, style)) in enumerate(
-            zip(results.values(), styles), start=1,
-        ):
+        for number, (result, style) in enumerate(zip(results.values(), styles), start=1):
+            values, total_time, _ = result
+            pen, symbol, phase = style
             name = f"Variante {number}"
-            pen = pg.mkPen(color, width=2, style=style)
             times, series = plot_series(values, total_time, sample_count)
             items = []
             for key, values_for_plot in series.items():
                 horizontal = series["x"] if key == "xy" else times
-                items.append(panels[key].plot.plot(
-                    horizontal, values_for_plot, name=name, pen=pen, antialias=True,
+                panel = panels[key]
+                items.append(panel.extrema.plot_curve(
+                    horizontal, values_for_plot, times, pen, name, symbol=symbol, phase=phase,
                 ))
-            for key, plot in overview_plots.items():
-                items.append(plot.plot(times, series[key], name=name, pen=pen, antialias=True))
+            for key, extrema in overview_plots.items():
+                items.append(extrema.plot_curve(
+                    times, series[key], times, pen, name, symbol=symbol, phase=phase,
+                ))
             if reference_path is not None:
-                calculated = sample_calculated_path(values, total_time)
-                deviation = max(
-                    directed_path_deviation(reference_path, calculated)[0],
-                    directed_path_deviation(calculated, reference_path)[0],
-                )
-                value = format_path_deviation(deviation)
+                calculated, path_times = sample_calculated_path(values, total_time)
                 items.append(plot_sampled_path(
-                    panels["xy_comparison"].plot, calculated, f"{name} ({value})", pen,
+                    path_panel.extrema, calculated, name, pen, path_times, symbol, phase,
                 ))
-            add_visibility_control(name, items)
-        visibility.addStretch()
+                deviation, endpoints = maximum_path_deviation(reference_path, calculated)
+                markers = add_deviation_marker(path_panel.plot, deviation, endpoints, pen.color())
+            variant_checkbox = add_visibility_control(name, items)
+            if reference_path is not None:
+                def update_marker(checked, checkbox=variant_checkbox, marker_items=markers):
+                    visible = reference_checkbox.isChecked() and checkbox.isChecked()
+                    for marker in marker_items:
+                        marker.setVisible(visible)
 
-        limit_pen = pg.mkPen("#626262", width=1.5, style=QtCore.Qt.PenStyle.DotLine)
-        for index, (key, plot) in enumerate(overview_plots.items()):
-            _, lower, upper, _ = axis_limits[key]
-            plot.plot([0, duration], [lower, lower], pen=limit_pen,
-                      name="Grenzwerte" if index == 0 else None)
-            plot.plot([0, duration], [upper, upper], pen=limit_pen)
+                reference_checkbox.toggled.connect(update_marker)
+                variant_checkbox.toggled.connect(update_marker)
+        visibility.addStretch()
 
     return comparison, draw
 
