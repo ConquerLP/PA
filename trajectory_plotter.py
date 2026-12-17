@@ -5,6 +5,7 @@ import numpy as np
 from numpy.polynomial import Polynomial
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
+from pyqtgraph.exporters import ImageExporter
 from scipy.integrate import cumulative_trapezoid
 from scipy.spatial import cKDTree
 
@@ -42,7 +43,7 @@ class PlotPanel(QtWidgets.QWidget):
         plot_item.hideButtons()
         self.plot.getViewBox().setBorder(pg.mkPen("#454545"))
 
-        label_style = {"font-size": "12pt", "font-weight": "bold"}
+        label_style = {"font-size": "16pt", "font-weight": "bold"}
         self.plot.setLabel("bottom", horizontal, **label_style)
         self.plot.setLabel("left", vertical, **label_style)
 
@@ -51,7 +52,7 @@ class PlotPanel(QtWidgets.QWidget):
         )
 
         tick_font = QtGui.QFont()
-        tick_font.setPointSize(11)
+        tick_font.setPointSize(14)
         tick_font.setWeight(QtGui.QFont.Weight.Medium)
         for name in ("left", "bottom"):
             axis = self.plot.getAxis(name)
@@ -383,7 +384,7 @@ def draw_path_comparison(panel, reference, calculated, times):
 
 
 def add_plot_legend(plot, columns=3):
-    legend = plot.addLegend(offset=None, labelTextColor="#202020", colCount=columns, frame=False)
+    legend = plot.addLegend(offset=None, labelTextColor="#202020", labelTextSize="20pt", colCount=columns, frame=False)
     legend.setParentItem(plot)
     layout = plot.layout
     layout.addItem(legend, layout.rowCount(), 0, 1, layout.columnCount())
@@ -519,7 +520,7 @@ def plot_specs(limits, include_reference):
             ("xy", "X/Y-Bahn", "Y [m]", "#25823b"),
             ("distance", "Weglänge", "Weglänge [m]", "#25823b"),
             ("speed", "Bahngeschwindigkeit", "Bahngeschwindigkeit [m/s]", "#1f77b4"),
-            ("acceleration", "Bahnbeschleunigung", "Bahnnbschleunigung [m/s²]", "#d97800"),
+            ("acceleration", "Bahnbeschleunigung", "Bahnbeschleunigung [m/s²]", "#d97800"),
         ),
     )
     if include_reference:
@@ -645,6 +646,7 @@ def make_variant_comparison(results, limits, font, reference_path):
     overview_scroll.setWidget(overview)
     views.addTab(overview_scroll, "Achsgrenzen")
     overview_plots = {}
+    overview.extrema = overview_plots
     duration = max(result[1] for result in results.values())
     for index, key in enumerate(("vx", "vy", "ax", "ay", "omega", "angular_acceleration")):
         title, lower, upper, unit = axis_limits[key]
@@ -730,14 +732,24 @@ def make_variant_comparison(results, limits, font, reference_path):
 
 
 
-def save_plot_image(widget, path, width=1050):
+def save_plot_image(widget, path, width=1050, *, extrema=()):
     original_size = widget.size()
     try:
         widget.resize(max(width, original_size.width()), original_size.height())
-        image = QtGui.QPixmap(widget.size() * 2)
-        image.setDevicePixelRatio(2.0)
-        image.fill(QtGui.QColor("white"))
-        QtWidgets.QWidget.render(widget, image)
+        # Resolve auto-ranging before selecting markers, even on newly opened tabs.
+        scene = widget.scene()
+        widget.grab()  # Finish layout and text positioning at the export size.
+        scene.prepareForPaint()
+        for tracker in extrema:
+            tracker.timer.stop()
+            tracker.update()
+
+        exporter = ImageExporter(scene)
+        size = widget.size() * 2
+        params = exporter.parameters()
+        params.param("width").setValue(size.width(), blockSignal=exporter.widthChanged)
+        params.param("height").setValue(size.height(), blockSignal=exporter.heightChanged)
+        image = exporter.export(toBytes=True)
         if not image.save(str(path), "PNG"):
             raise OSError(f"Die Grafik konnte nicht gespeichert werden: {path.name}")
     finally:
@@ -760,13 +772,13 @@ def export_plot_view(view, directory):
         QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         for panel in panels:
             panel.clear_coordinates()
-            save_plot_image(panel.plot, directory / f"{panel.objectName()}.png")
+            save_plot_image(panel.plot, directory / f"{panel.objectName()}.png", extrema=(panel.extrema,))
 
         overview = view.findChild(pg.GraphicsLayoutWidget, "axis_limits_overview")
         if overview is not None:
             tabs.setCurrentIndex(1)
             QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-            save_plot_image(overview, directory / "achsgrenzen_uebersicht.png")
+            save_plot_image(overview, directory / "achsgrenzen_uebersicht.png", extrema=overview.extrema.values())
         return len(panels) + (overview is not None)
     finally:
         for box in unchecked:
@@ -784,7 +796,7 @@ def add_plot_export_button(window, input_file, tabs, *, all_variants=False):
 
     def export():
         destination = QtWidgets.QFileDialog.getExistingDirectory(
-            window, "Zielordner f?r die Grafiken w?hlen", str(Path(input_file).resolve().parent)
+            window, "Zielordner für die Grafiken wählen", str(Path(input_file).resolve().parent)
         )
         if not destination:
             return
