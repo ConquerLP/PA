@@ -4,7 +4,7 @@ import sys
 
 from excel_io import load_path, save_path
 
-from roboMath2 import DEFAULT_PATH_LIMITS, calculate_path, string_to_CalculationFlags
+from trajectory_planning import DEFAULT_PATH_LIMITS, calculate_path, string_to_CalculationFlags
 
 
 VARIANTS = ("variant1", "variant2", "variant3")
@@ -65,7 +65,7 @@ def main() -> int:
         for variant, output in outputs.items():
             save_path(output, *results[variant])
 
-        from plotter import sample_reference_path, show_plots, show_variant_plots
+        from trajectory_plotter import sample_reference_path, show_plots, show_variant_plots
 
         reference_path = sample_reference_path(segments, total_length)
         if args.all:

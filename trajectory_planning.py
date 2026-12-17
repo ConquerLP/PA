@@ -653,12 +653,10 @@ def calculate_path(
 def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, flags: CalculationFlags) -> list[AbstractPolynomialPiece]:
     polynomials_x = []
     polynomials_y = []
-    for input_piece in input_polynomial_pieces:
+    segments, lengths = remove_offset(input_polynomial_pieces, total_length)
+    for input_piece in segments:
         polynomials_x.append(Polynomial(input_piece[1:5]))
         polynomials_y.append(Polynomial(input_piece[5:9]))
-    polynomials_x = polynomials_x[2:-2]
-    polynomials_y = polynomials_y[2:-2]
-    lengths = remove_offset(input_polynomial_pieces, total_length)
     polynomial_pieces: list[AbstractPolynomialPiece] = []
     if(flags == CalculationFlags.ALPHA_SPLINES_AFTER | CalculationFlags.VARIANT_1):
         for i in range(len(polynomials_x)):
@@ -690,10 +688,16 @@ def make_polynomials(input_polynomial_pieces: np.ndarray, total_length: float, f
         pass
     return polynomial_pieces
 
+OFFSET_LENGTH = 0.15  # m
+
 def remove_offset(input_polynomial_pieces: np.ndarray, total_length: float):
     boundaries = np.append(input_polynomial_pieces[:, 0], total_length)
-    lengths = np.diff(boundaries)   
-    return lengths[2:-2]
+    starts = np.flatnonzero(np.isclose(boundaries, OFFSET_LENGTH, rtol=0, atol=1e-9))
+    ends = np.flatnonzero(np.isclose(boundaries, total_length - OFFSET_LENGTH, rtol=0, atol=1e-9))
+    if starts.size != 1 or ends.size != 1 or starts[0] >= ends[0]:
+        raise ValueError("Expected two distinct weld boundaries at the specified offsets.")
+    start, end = starts[0], ends[0]
+    return input_polynomial_pieces[start:end], np.diff(boundaries[start:end + 1])
 
 def make_variant_1_alpha_after_pieces(
     polynomial_pieces: list[Variant_1_Alpha_After_PolynomialPiece],

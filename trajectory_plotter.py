@@ -8,7 +8,7 @@ import pyqtgraph as pg
 from scipy.integrate import cumulative_trapezoid
 from scipy.spatial import cKDTree
 
-from roboMath2 import remove_offset
+from trajectory_planning import remove_offset
 
 class PlotPanel(QtWidgets.QWidget):
     def __init__(self, title, horizontal, vertical, readout, y_unit=""):
@@ -145,8 +145,9 @@ def sample_xy_segments(coefficients, lengths):
 
 
 def sample_reference_path(segments, total_length):
-    coefficients = segments[2:-2, 1:9].reshape(-1, 2, 4)
-    return sample_xy_segments(coefficients, remove_offset(segments, total_length))
+    segments, lengths = remove_offset(segments, total_length)
+    coefficients = segments[:, 1:9].reshape(-1, 2, 4)
+    return sample_xy_segments(coefficients, lengths)
 
 
 def directed_path_deviation(source, target):
