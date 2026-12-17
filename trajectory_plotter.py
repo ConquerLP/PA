@@ -384,7 +384,7 @@ def draw_path_comparison(panel, reference, calculated, times):
 
 
 def add_plot_legend(plot, columns=3):
-    legend = plot.addLegend(offset=None, labelTextColor="#202020", labelTextSize="20pt", colCount=columns, frame=False)
+    legend = plot.addLegend(offset=None, labelTextColor="#202020", colCount=columns, frame=False)
     legend.setParentItem(plot)
     layout = plot.layout
     layout.addItem(legend, layout.rowCount(), 0, 1, layout.columnCount())
@@ -647,6 +647,20 @@ def make_variant_comparison(results, limits, font, reference_path):
     views.addTab(overview_scroll, "Achsgrenzen")
     overview_plots = {}
     overview.extrema = overview_plots
+    grid = overview.ci.layout
+    for column in range(2):
+        grid.setColumnStretchFactor(column, 1)
+    for row in range(3):
+        grid.setRowStretchFactor(row, 1)
+
+    # One compact legend below the grid keeps all six plotting areas aligned.
+    legend = pg.LegendItem(colCount=3, labelTextColor="#202020", labelTextSize="20pt",
+                           horSpacing=16, frame=False)
+    legend.layout.setContentsMargins(0, 0, 0, 0)
+    legend.setMaximumWidth(220)
+    grid.addItem(legend, 3, 0, 1, 2)
+    grid.setAlignment(legend, QtCore.Qt.AlignmentFlag.AlignCenter)
+    grid.setRowFixedHeight(3, 24)
     duration = max(result[1] for result in results.values())
     for index, key in enumerate(("vx", "vy", "ax", "ay", "omega", "angular_acceleration")):
         title, lower, upper, unit = axis_limits[key]
@@ -659,8 +673,9 @@ def make_variant_comparison(results, limits, font, reference_path):
             axis = plot.getAxis(side)
             axis.setTextPen("#202020")
             axis.enableAutoSIPrefix(False)
-        if index == 0:
-            add_plot_legend(plot)
+        # Reserve identical space for tick labels in every panel.
+        plot.getAxis("left").setWidth(78)
+        plot.getAxis("bottom").setHeight(46)
         plot.setXRange(0, duration, padding=0.03)
         plot.setYRange(lower, upper, padding=0.1)
         add_limits(plot, upper, unit, font, lower=lower)
@@ -710,6 +725,8 @@ def make_variant_comparison(results, limits, font, reference_path):
                 items.append(extrema.plot_curve(
                     times, series[key], times, pen, name, symbol=symbol, phase=phase,
                 ))
+                if key == "vx":
+                    legend.addItem(items[-1], items[-1].name())
             if reference_path is not None:
                 calculated, path_times = sample_calculated_path(values, total_time)
                 items.append(plot_sampled_path(
